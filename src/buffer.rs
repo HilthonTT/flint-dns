@@ -47,7 +47,7 @@ impl BytePacketBuffer {
 
     /// Get a single byte, without changing the buffer position
     pub fn get(&mut self, pos: usize) -> Result<u8> {
-        if self.pos >= 512 {
+        if pos >= 512 {
             return Err("End of buffer".into());
         }
 
@@ -56,7 +56,7 @@ impl BytePacketBuffer {
 
     /// Get a range of bytes
     pub fn get_range(&mut self, start: usize, len: usize) -> Result<&[u8]> {
-        if start + len >= 512 {
+        if start + len > 512 {
             return Err("End of buffer".into());
         }
         Ok(&self.buf[start..start + len as usize])
@@ -167,5 +167,51 @@ impl BytePacketBuffer {
         }
 
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn get_rejects_out_of_bounds_position() {
+        let mut buffer = BytePacketBuffer::new();
+        assert!(buffer.get(511).is_ok());
+        assert!(buffer.get(512).is_err());
+    }
+
+    #[test]
+    fn read_qname_errors_on_jump_past_end_of_buffer() {
+        let mut buffer = BytePacketBuffer::new();
+        // Compression pointer to offset 0x3FFF, far past the 512-byte buffer.
+        buffer.buf[0] = 0xFF;
+        buffer.buf[1] = 0xFF;
+
+        let mut name = String::new();
+        assert!(buffer.read_qname(&mut name).is_err());
+    }
+
+    #[test]
+    fn read_qname_reads_label_ending_at_end_of_buffer() {
+        let mut buffer = BytePacketBuffer::new();
+        // A 3-byte label "com" whose last byte is the final byte of the buffer.
+        buffer.buf[508] = 3;
+        buffer.buf[509..512].copy_from_slice(b"com");
+        buffer.seek(508).unwrap();
+
+        let mut name = String::new();
+        // The terminating zero-length label would be at 512, so this still
+        // errors, but on the terminator rather than on the label itself.
+        let err = buffer.read_qname(&mut name).unwrap_err();
+        assert_eq!(name, "com");
+        assert_eq!(err.to_string(), "End of buffer");
+    }
+
+    #[test]
+    fn get_range_allows_range_ending_at_end_of_buffer() {
+        let mut buffer = BytePacketBuffer::new();
+        assert_eq!(buffer.get_range(508, 4).unwrap().len(), 4);
+        assert!(buffer.get_range(508, 5).is_err());
     }
 }

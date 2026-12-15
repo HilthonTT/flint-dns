@@ -1,6 +1,7 @@
 mod buffer;
 mod error;
 mod header;
+mod packet;
 mod query;
 mod question;
 mod record;

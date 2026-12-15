@@ -3,6 +3,7 @@ mod error;
 mod header;
 mod query;
 mod question;
+mod record;
 mod result_code;
 
 fn main() {

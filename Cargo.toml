@@ -1,0 +1,9 @@
+[package]
+name = "federation"
+version = "0.1.0"
+edition = "2024"
+description = "A DNS server in Rust"
+license = "MIT"
+readme = "README.md"
+
+[dependencies]

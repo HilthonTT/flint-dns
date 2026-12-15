@@ -1,6 +1,7 @@
 mod buffer;
 mod error;
 mod header;
+mod query;
 mod result_code;
 
 fn main() {

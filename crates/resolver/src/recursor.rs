@@ -1,0 +1,607 @@
+//! Iterative (or forwarding) resolution with bailiwick checking.
+
+use std::collections::HashMap;
+use std::future::Future;
+use std::net::{IpAddr, SocketAddr};
+use std::pin::Pin;
+use std::sync::Mutex;
+use std::time::{Duration, Instant};
+
+use oakdns_proto::dnssec::{Security, anchors};
+use oakdns_proto::rdata::Ds;
+use oakdns_proto::{Error, Message, RData, Rcode, Record, RecordType, Result, name};
+use rand::seq::SliceRandom;
+
+use crate::cache::{Cache, CacheConfig, CachedAnswer};
+use crate::client::{self, QueryOptions};
+use crate::validator::ZoneTrust;
+
+/// The answer to a question, as produced by the resolver.
+pub type Answer = CachedAnswer;
+
+pub(crate) type BoxFut<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
+
+const MAX_DEPTH: u32 = 16;
+const MAX_REFERRALS: usize = 30;
+const MAX_CNAME_CHAIN: usize = 12;
+const SERVERS_PER_STEP: usize = 4;
+const MAX_DELEGATIONS: usize = 10_000;
+
+/// IANA root server addresses (<https://www.iana.org/domains/root/servers>).
+pub const ROOT_HINTS: &[&str] = &[
+    "198.41.0.4",
+    "170.247.170.2",
+    "192.33.4.12",
+    "199.7.91.13",
+    "192.203.230.10",
+    "192.5.5.241",
+    "192.112.36.4",
+    "198.97.190.53",
+    "192.36.148.17",
+    "192.58.128.30",
+    "193.0.14.129",
+    "199.7.83.42",
+    "202.12.27.33",
+    "2001:503:ba3e::2:30",
+    "2801:1b8:10::b",
+    "2001:500:2::c",
+    "2001:500:2d::d",
+    "2001:500:a8::e",
+    "2001:500:2f::f",
+    "2001:500:12::d0d",
+    "2001:500:1::53",
+    "2001:7fe::53",
+    "2001:503:c27::2:30",
+    "2001:7fd::1",
+    "2001:500:9f::42",
+    "2001:dc3::35",
+];
+
+#[derive(Clone, Debug)]
+pub struct ResolverConfig {
+    /// When non-empty, queries are sent (with RD set) to these servers
+    /// instead of being resolved iteratively from the root.
+    pub forwarders: Vec<SocketAddr>,
+    pub root_hints: Vec<IpAddr>,
+    pub dnssec_validation: bool,
+    pub query_timeout: Duration,
+    /// Whether to contact name servers over IPv6.
+    pub ipv6: bool,
+    /// Port used for root hints and delegated name servers (53 except in
+    /// tests). Forwarders carry their own port.
+    pub upstream_port: u16,
+    /// Upper bound on upstream queries per client request (protects against
+    /// resolution loops and amplification by crafted delegations).
+    pub max_queries_per_request: u32,
+    pub cache: CacheConfig,
+}
+
+impl Default for ResolverConfig {
+    fn default() -> Self {
+        ResolverConfig {
+            forwarders: Vec::new(),
+            root_hints: ROOT_HINTS
+                .iter()
+                .map(|s| s.parse().expect("valid IP"))
+                .collect(),
+            dnssec_validation: true,
+            query_timeout: Duration::from_millis(1500),
+            ipv6: false,
+            upstream_port: 53,
+            max_queries_per_request: 150,
+            cache: CacheConfig::default(),
+        }
+    }
+}
+
+/// Per-request bookkeeping shared by every nested lookup.
+pub(crate) struct Ctx {
+    queries: u32,
+}
+
+pub(crate) struct Fetched {
+    msg: Message,
+    /// The zone whose servers produced the response (iterative mode only).
+    zone: Option<String>,
+}
+
+struct Delegation {
+    servers: Vec<SocketAddr>,
+    expires: Instant,
+}
+
+pub struct Resolver {
+    pub(crate) config: ResolverConfig,
+    cache: Cache,
+    delegations: Mutex<HashMap<String, Delegation>>,
+    pub(crate) trust: Mutex<HashMap<String, (ZoneTrust, Instant)>>,
+    pub(crate) anchors: Vec<Ds>,
+}
+
+impl Resolver {
+    pub fn new(config: ResolverConfig) -> Resolver {
+        Resolver {
+            cache: Cache::new(config.cache.clone()),
+            config,
+            delegations: Mutex::new(HashMap::new()),
+            trust: Mutex::new(HashMap::new()),
+            anchors: anchors::root_anchors(),
+        }
+    }
+
+    /// Replaces the built-in root trust anchors.
+    pub fn with_trust_anchors(mut self, anchors: Vec<Ds>) -> Resolver {
+        self.anchors = anchors;
+        self
+    }
+
+    pub fn config(&self) -> &ResolverConfig {
+        &self.config
+    }
+
+    pub fn cache(&self) -> &Cache {
+        &self.cache
+    }
+
+    /// Resolves `qname`/`qtype`, validating with DNSSEC when enabled.
+    pub async fn resolve(&self, qname: &str, qtype: RecordType) -> Result<Answer> {
+        let qname = name::normalize(qname)?;
+        let mut ctx = Ctx { queries: 0 };
+        self.resolve_inner(qname, qtype, true, 0, &mut ctx).await
+    }
+
+    pub(crate) fn resolve_inner<'a>(
+        &'a self,
+        qname: String,
+        qtype: RecordType,
+        validate: bool,
+        depth: u32,
+        ctx: &'a mut Ctx,
+    ) -> BoxFut<'a, Result<Answer>> {
+        Box::pin(async move {
+            if depth > MAX_DEPTH {
+                return Err(Error::Resolve("resolution nested too deeply".into()));
+            }
+            let validate = validate && self.config.dnssec_validation;
+            if let Some(hit) = self.cache.get(&qname, qtype)
+                && (!validate || hit.security != Security::Indeterminate)
+            {
+                return Ok(hit);
+            }
+
+            let fetched = self.fetch(&qname, qtype, depth, ctx).await?;
+            let answer = self
+                .assemble(&qname, qtype, fetched, validate, depth, ctx)
+                .await?;
+            tracing::debug!(
+                qname = %name::fqdn(&qname), %qtype, rcode = %answer.rcode,
+                security = %answer.security, "resolved"
+            );
+            self.cache.insert(&qname, qtype, answer.clone());
+            Ok(answer)
+        })
+    }
+
+    async fn fetch(
+        &self,
+        qname: &str,
+        qtype: RecordType,
+        depth: u32,
+        ctx: &mut Ctx,
+    ) -> Result<Fetched> {
+        if !self.config.forwarders.is_empty() {
+            let servers = self.config.forwarders.clone();
+            let msg = self
+                .query_servers(&servers, qname, qtype, true, ctx)
+                .await?;
+            return Ok(Fetched { msg, zone: None });
+        }
+        self.iterate(qname, qtype, depth, ctx).await
+    }
+
+    async fn query_servers(
+        &self,
+        servers: &[SocketAddr],
+        qname: &str,
+        qtype: RecordType,
+        recursion_desired: bool,
+        ctx: &mut Ctx,
+    ) -> Result<Message> {
+        let mut order = servers.to_vec();
+        order.shuffle(&mut rand::rng());
+        let limit = if recursion_desired {
+            order.len()
+        } else {
+            SERVERS_PER_STEP
+        };
+        let opts = QueryOptions {
+            recursion_desired,
+            dnssec_ok: self.config.dnssec_validation,
+            // We validate ourselves, so ask forwarders for unvalidated data.
+            checking_disabled: recursion_desired && self.config.dnssec_validation,
+            timeout: self.config.query_timeout,
+        };
+
+        let mut last_err = Error::Resolve("no name servers to ask".into());
+        for server in order.into_iter().take(limit) {
+            ctx.queries += 1;
+            if ctx.queries > self.config.max_queries_per_request {
+                return Err(Error::Resolve("query budget exhausted".into()));
+            }
+            match client::query(server, qname, qtype, opts).await {
+                Ok(resp) if matches!(resp.rcode(), Rcode::NOERROR | Rcode::NXDOMAIN) => {
+                    return Ok(resp);
+                }
+                Ok(resp) => {
+                    tracing::debug!(%server, rcode = %resp.rcode(), "upstream error");
+                    last_err = Error::Resolve(format!("{server} answered {}", resp.rcode()));
+                }
+                Err(e) => {
+                    tracing::debug!(%server, error = %e, "upstream query failed");
+                    last_err = e;
+                }
+            }
+        }
+        Err(last_err)
+    }
+
+    /// Walks down the delegation tree from the closest known zone cut.
+    async fn iterate(
+        &self,
+        qname: &str,
+        qtype: RecordType,
+        depth: u32,
+        ctx: &mut Ctx,
+    ) -> Result<Fetched> {
+        // DS records live in the parent zone, so start above the name.
+        let start = if qtype == RecordType::DS {
+            name::parent(qname).unwrap_or_default()
+        } else {
+            qname.to_string()
+        };
+        let (mut zone, mut servers) = self.closest_delegation(&start);
+
+        for _ in 0..MAX_REFERRALS {
+            let mut msg = self
+                .query_servers(&servers, qname, qtype, false, ctx)
+                .await?;
+            scrub(&mut msg, &zone);
+
+            if msg.rcode() == Rcode::NXDOMAIN || answers_question(&msg, qname, qtype) {
+                return Ok(Fetched {
+                    msg,
+                    zone: Some(zone),
+                });
+            }
+            let Some(cut) = referral_cut(&msg, qname, &zone) else {
+                // NODATA (or a lame server, which looks the same to us).
+                return Ok(Fetched {
+                    msg,
+                    zone: Some(zone),
+                });
+            };
+            if qtype == RecordType::DS && cut == qname {
+                // The parent answered with a referral to the child itself:
+                // the DS RRset (or its denial) is in the authority section.
+                return Ok(Fetched {
+                    msg: ds_from_referral(msg, qname),
+                    zone: Some(zone),
+                });
+            }
+
+            let ns: Vec<&Record> = msg
+                .authorities
+                .iter()
+                .filter(|r| r.name == cut && r.rtype() == RecordType::NS)
+                .collect();
+            let ns_ttl = ns.iter().map(|r| r.ttl).min().unwrap_or(0);
+            let mut ns_names: Vec<String> = ns
+                .iter()
+                .filter_map(|r| r.rdata.target_name().map(str::to_string))
+                .collect();
+
+            let mut addrs = self.glue_addresses(&msg, &ns_names);
+            if addrs.is_empty() {
+                ns_names.shuffle(&mut rand::rng());
+                for ns_name in ns_names.iter().take(3) {
+                    if name::is_subdomain(ns_name, &cut) {
+                        continue; // in-bailiwick server without glue: unusable
+                    }
+                    match self
+                        .resolve_inner(ns_name.clone(), RecordType::A, false, depth + 1, ctx)
+                        .await
+                    {
+                        Ok(a) => addrs.extend(a.answers.iter().filter_map(|r| match r.rdata {
+                            RData::A(ip) => {
+                                Some(SocketAddr::new(IpAddr::V4(ip), self.config.upstream_port))
+                            }
+                            _ => None,
+                        })),
+                        Err(e) => {
+                            tracing::debug!(ns = %ns_name, error = %e, "cannot resolve name server")
+                        }
+                    }
+                    if !addrs.is_empty() {
+                        break;
+                    }
+                }
+            }
+            if addrs.is_empty() {
+                return Err(Error::Resolve(format!(
+                    "no reachable name servers for {}",
+                    name::fqdn(&cut)
+                )));
+            }
+            self.remember_delegation(&cut, &addrs, ns_ttl);
+            zone = cut;
+            servers = addrs;
+        }
+        Err(Error::Resolve("too many referrals".into()))
+    }
+
+    fn glue_addresses(&self, msg: &Message, ns_names: &[String]) -> Vec<SocketAddr> {
+        msg.additionals
+            .iter()
+            .filter(|r| ns_names.contains(&r.name))
+            .filter_map(|r| match r.rdata {
+                RData::A(ip) => Some(SocketAddr::new(IpAddr::V4(ip), self.config.upstream_port)),
+                RData::AAAA(ip) if self.config.ipv6 => {
+                    Some(SocketAddr::new(IpAddr::V6(ip), self.config.upstream_port))
+                }
+                _ => None,
+            })
+            .collect()
+    }
+
+    fn closest_delegation(&self, qname: &str) -> (String, Vec<SocketAddr>) {
+        let now = Instant::now();
+        {
+            let map = self.delegations.lock().expect("delegation lock");
+            for zone in name::ancestors(qname) {
+                if zone.is_empty() {
+                    break;
+                }
+                if let Some(d) = map.get(&zone)
+                    && d.expires > now
+                {
+                    return (zone, d.servers.clone());
+                }
+            }
+        }
+        let roots = self
+            .config
+            .root_hints
+            .iter()
+            .filter(|ip| ip.is_ipv4() || self.config.ipv6)
+            .map(|ip| SocketAddr::new(*ip, self.config.upstream_port))
+            .collect();
+        (String::new(), roots)
+    }
+
+    fn remember_delegation(&self, zone: &str, servers: &[SocketAddr], ttl: u32) {
+        let ttl = ttl.clamp(30, self.config.cache.max_ttl.max(30));
+        let mut map = self.delegations.lock().expect("delegation lock");
+        if map.len() >= MAX_DELEGATIONS {
+            let now = Instant::now();
+            map.retain(|_, d| d.expires > now);
+            if map.len() >= MAX_DELEGATIONS {
+                map.clear();
+            }
+        }
+        map.insert(
+            zone.to_string(),
+            Delegation {
+                servers: servers.to_vec(),
+                expires: Instant::now() + Duration::from_secs(ttl as u64),
+            },
+        );
+    }
+
+    /// Turns an upstream response into an answer: follows CNAME chains,
+    /// keeps only records relevant to the question, and validates.
+    async fn assemble(
+        &self,
+        qname: &str,
+        qtype: RecordType,
+        fetched: Fetched,
+        validate: bool,
+        depth: u32,
+        ctx: &mut Ctx,
+    ) -> Result<Answer> {
+        let Fetched { msg, zone } = fetched;
+        let mut rcode = msg.rcode();
+
+        let relevant = |r: &Record| {
+            let rt = r.rtype();
+            rt == qtype
+                || rt == RecordType::CNAME
+                || (qtype == RecordType::ANY && rt != RecordType::RRSIG)
+                || matches!(&r.rdata, RData::RRSIG(s)
+                    if s.type_covered == qtype || s.type_covered == RecordType::CNAME
+                        || qtype == RecordType::ANY)
+        };
+
+        let mut answers: Vec<Record> = Vec::new();
+        let mut current = qname.to_string();
+        let mut seen = vec![current.clone()];
+        for _ in 0..MAX_CNAME_CHAIN {
+            let here: Vec<&Record> = msg.answers.iter().filter(|r| r.name == current).collect();
+            answers.extend(here.iter().filter(|r| relevant(r)).map(|r| (*r).clone()));
+            let has_data = here.iter().any(|r| {
+                r.rtype() == qtype || (qtype == RecordType::ANY && r.rtype() != RecordType::RRSIG)
+            });
+            if has_data || qtype == RecordType::CNAME {
+                break;
+            }
+            let target = here.iter().find_map(|r| match &r.rdata {
+                RData::CNAME(t) => Some(t.clone()),
+                _ => None,
+            });
+            match target {
+                Some(t) if seen.contains(&t) => {
+                    return Err(Error::Resolve("CNAME loop".into()));
+                }
+                Some(t) => {
+                    seen.push(t.clone());
+                    current = t;
+                }
+                None => break,
+            }
+        }
+
+        let ends_in_data = answers.iter().any(|r| {
+            r.name == current
+                && (r.rtype() == qtype
+                    || (qtype == RecordType::ANY && r.rtype() != RecordType::RRSIG))
+        });
+        let has_soa = msg.authorities.iter().any(|r| r.rtype() == RecordType::SOA);
+        // The chain leaves the responding zone: continue resolving the target.
+        let chase = current != qname && !ends_in_data && rcode == Rcode::NOERROR && !has_soa;
+        let negative = !ends_in_data && !chase;
+
+        let mut authorities: Vec<Record> = if negative {
+            msg.authorities
+                .iter()
+                .filter(|r| {
+                    matches!(
+                        r.rtype(),
+                        RecordType::SOA | RecordType::NSEC | RecordType::NSEC3 | RecordType::RRSIG
+                    )
+                })
+                .cloned()
+                .collect()
+        } else {
+            Vec::new()
+        };
+
+        let mut security = if validate {
+            self.validate_response(
+                qtype,
+                rcode,
+                &answers,
+                &authorities,
+                &current,
+                negative,
+                zone.as_deref(),
+                depth,
+                ctx,
+            )
+            .await
+        } else {
+            Security::Indeterminate
+        };
+
+        if chase {
+            let next = self
+                .resolve_inner(current, qtype, validate, depth + 1, ctx)
+                .await?;
+            answers.extend(next.answers);
+            authorities = next.authorities;
+            rcode = next.rcode;
+            security = security.and(next.security);
+        }
+
+        Ok(Answer {
+            rcode,
+            answers,
+            authorities,
+            security,
+        })
+    }
+}
+
+/// Bailiwick rule: a server for `zone` may only tell us about names in
+/// `zone`. Everything else is dropped to prevent cache poisoning.
+fn scrub(msg: &mut Message, zone: &str) {
+    let in_zone = |r: &Record| name::is_subdomain(&r.name, zone);
+    msg.answers.retain(in_zone);
+    msg.authorities.retain(in_zone);
+    msg.additionals.retain(in_zone);
+}
+
+fn answers_question(msg: &Message, qname: &str, qtype: RecordType) -> bool {
+    msg.answers.iter().any(|r| {
+        r.name == qname
+            && (r.rtype() == qtype || r.rtype() == RecordType::CNAME || qtype == RecordType::ANY)
+    })
+}
+
+/// The delegated zone if `msg` is a referral further down towards `qname`.
+fn referral_cut(msg: &Message, qname: &str, zone: &str) -> Option<String> {
+    if !msg.answers.is_empty() || msg.rcode() != Rcode::NOERROR {
+        return None;
+    }
+    msg.authorities
+        .iter()
+        .filter(|r| r.rtype() == RecordType::NS)
+        .map(|r| r.name.as_str())
+        .filter(|cut| {
+            *cut != zone && name::is_subdomain(cut, zone) && name::is_subdomain(qname, cut)
+        })
+        .max_by_key(|cut| name::label_count(cut))
+        .map(str::to_string)
+}
+
+fn ds_from_referral(msg: Message, qname: &str) -> Message {
+    let covers = |r: &Record, types: &[RecordType]| match &r.rdata {
+        RData::RRSIG(s) => types.contains(&s.type_covered),
+        other => types.contains(&other.rtype()),
+    };
+    let answers = msg
+        .authorities
+        .iter()
+        .filter(|r| r.name == qname && covers(r, &[RecordType::DS]))
+        .cloned()
+        .collect();
+    let authorities = msg
+        .authorities
+        .iter()
+        .filter(|r| covers(r, &[RecordType::NSEC, RecordType::NSEC3]))
+        .cloned()
+        .collect();
+    Message {
+        answers,
+        authorities,
+        additionals: Vec::new(),
+        ..msg
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::net::Ipv4Addr;
+
+    use super::*;
+
+    fn rec(name: &str, rdata: RData) -> Record {
+        Record::new(name, 300, rdata)
+    }
+
+    #[test]
+    fn scrub_drops_out_of_bailiwick_records() {
+        let mut msg = Message::default();
+        msg.answers
+            .push(rec("www.example.com", RData::A(Ipv4Addr::LOCALHOST)));
+        msg.answers
+            .push(rec("www.bank.com", RData::A(Ipv4Addr::LOCALHOST)));
+        msg.additionals
+            .push(rec("evilexample.com", RData::A(Ipv4Addr::LOCALHOST)));
+        scrub(&mut msg, "example.com");
+        assert_eq!(msg.answers.len(), 1);
+        assert!(msg.additionals.is_empty());
+    }
+
+    #[test]
+    fn referrals_must_go_down_towards_the_name() {
+        let mut msg = Message::default();
+        msg.authorities
+            .push(rec("com", RData::NS("a.gtld-servers.net".into())));
+        assert_eq!(
+            referral_cut(&msg, "www.example.com", "").as_deref(),
+            Some("com")
+        );
+        // Upward or sideways referrals are rejected.
+        assert_eq!(referral_cut(&msg, "www.example.com", "com"), None);
+        assert_eq!(referral_cut(&msg, "www.example.org", ""), None);
+    }
+}

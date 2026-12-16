@@ -1,0 +1,13 @@
+//! Caching, DNSSEC-validating recursive resolver.
+//!
+//! [`Resolver`] resolves names iteratively from the root servers (or via
+//! configured forwarders), caches answers, and validates them against the
+//! DNSSEC chain of trust anchored at the root.
+
+pub mod cache;
+pub mod client;
+mod recursor;
+mod validator;
+
+pub use cache::{Cache, CacheConfig, CachedAnswer};
+pub use recursor::{Answer, ROOT_HINTS, Resolver, ResolverConfig};

@@ -31,6 +31,20 @@ max_ttl_secs = 86400
 min_ttl_secs = 0
 max_negative_ttl_secs = 3600
 
+[rate_limit]
+# Response rate limiting (RRL) for UDP: identical responses per second to
+# one client network. Blunts reflection/amplification attacks that spoof a
+# victim's address. 0 disables.
+responses_per_second = 20
+# Every n-th limited response is sent truncated (TC=1) so real clients can
+# retry over TCP; the others are dropped. 0 drops them all.
+slip = 2
+# Per-client-network query quota over all transports. 0 disables.
+queries_per_second = 0
+# Clients are grouped by network prefix.
+ipv4_prefix_len = 24
+ipv6_prefix_len = 56
+
 # Authoritative zones. Paths are relative to this file.
 [[zones]]
 origin = "example.internal"

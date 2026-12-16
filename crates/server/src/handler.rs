@@ -12,6 +12,7 @@ use oakdns_resolver::Resolver;
 
 use crate::acl::Acl;
 use crate::authority::ZoneSet;
+use crate::ratelimit::{RateLimiter, Verdict, slipped};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Transport {
@@ -24,6 +25,7 @@ pub struct Handler {
     resolver: Option<Arc<Resolver>>,
     recursion_acl: Acl,
     max_udp_payload: u16,
+    rate_limiter: Option<RateLimiter>,
 }
 
 impl Handler {
@@ -38,7 +40,14 @@ impl Handler {
             resolver,
             recursion_acl,
             max_udp_payload: max_udp_payload.max(MIN_UDP_PAYLOAD),
+            rate_limiter: None,
         }
+    }
+
+    /// Enables response rate limiting and per-client query quotas.
+    pub fn with_rate_limiter(mut self, limiter: RateLimiter) -> Handler {
+        self.rate_limiter = Some(limiter);
+        self
     }
 
     /// Atomically swaps in a new set of zones (used for reloads).
@@ -76,7 +85,30 @@ impl Handler {
         if req.header.response {
             return None;
         }
-        let resp = self.respond(&req, client).await;
+        if let Some(rl) = &self.rate_limiter
+            && !rl.allow_query(client)
+        {
+            tracing::debug!(%client, "query quota exceeded");
+            if transport == Transport::Udp {
+                return None;
+            }
+            let mut refused = Message::response_to(&req);
+            refused.set_rcode(Rcode::REFUSED);
+            return refused.to_bytes(MAX_MESSAGE_LEN).ok();
+        }
+        let mut resp = self.respond(&req, client).await;
+        if transport == Transport::Udp
+            && let Some(rl) = &self.rate_limiter
+        {
+            match rl.check_response(client, &resp) {
+                Verdict::Send => {}
+                Verdict::Slip => resp = slipped(&resp),
+                Verdict::Drop => {
+                    tracing::debug!(%client, "response rate limited");
+                    return None;
+                }
+            }
+        }
 
         let limit = match transport {
             Transport::Tcp => MAX_MESSAGE_LEN,

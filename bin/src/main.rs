@@ -13,7 +13,7 @@ use oakdns_proto::dnssec::now;
 use oakdns_proto::dnssec::sign::{SigningKey, sign_zone};
 use oakdns_proto::{RData, Record, name, zonefile};
 use oakdns_resolver::Resolver;
-use oakdns_server::{Acl, Handler, Server, Zone, ZoneSet};
+use oakdns_server::{Acl, Handler, RateLimiter, Server, Zone, ZoneSet};
 
 use crate::config::Config;
 
@@ -122,12 +122,10 @@ fn run_server(config_path: Option<&Path>, check: bool) -> Result<(), String> {
             .recursion
             .enabled
             .then(|| Arc::new(Resolver::new(resolver_config)));
-        let handler = Arc::new(Handler::new(
-            zones,
-            resolver,
-            acl,
-            config.server.max_udp_payload,
-        ));
+        let handler = Arc::new(
+            Handler::new(zones, resolver, acl, config.server.max_udp_payload)
+                .with_rate_limiter(RateLimiter::new(config.rate_limit_config())),
+        );
         let server = Server::bind(config.server_config(), handler.clone())
             .await
             .map_err(|e| format!("cannot bind {:?}: {e}", config.server.listen))?;

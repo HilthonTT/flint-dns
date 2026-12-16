@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use oakdns_resolver::{CacheConfig, ROOT_HINTS, ResolverConfig};
-use oakdns_server::ServerConfig;
+use oakdns_server::{RateLimitConfig, ServerConfig};
 use serde::Deserialize;
 
 #[derive(Debug, Deserialize)]
@@ -14,6 +14,7 @@ pub struct Config {
     pub server: ServerSection,
     pub recursion: RecursionSection,
     pub cache: CacheSection,
+    pub rate_limit: RateLimitSection,
     pub zones: Vec<ZoneSection>,
     /// Directory the config was loaded from; relative zone paths resolve
     /// against it.
@@ -54,6 +55,30 @@ pub struct CacheSection {
     pub max_negative_ttl_secs: u32,
 }
 
+/// Response rate limiting and per-client query quotas.
+#[derive(Debug, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct RateLimitSection {
+    pub responses_per_second: u32,
+    pub slip: u32,
+    pub queries_per_second: u32,
+    pub ipv4_prefix_len: u8,
+    pub ipv6_prefix_len: u8,
+}
+
+impl Default for RateLimitSection {
+    fn default() -> Self {
+        let d = RateLimitConfig::default();
+        RateLimitSection {
+            responses_per_second: d.responses_per_second,
+            slip: d.slip,
+            queries_per_second: d.queries_per_second,
+            ipv4_prefix_len: d.ipv4_prefix_len,
+            ipv6_prefix_len: d.ipv6_prefix_len,
+        }
+    }
+}
+
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ZoneSection {
@@ -67,6 +92,7 @@ impl Default for Config {
             server: ServerSection::default(),
             recursion: RecursionSection::default(),
             cache: CacheSection::default(),
+            rate_limit: RateLimitSection::default(),
             zones: Vec::new(),
             base_dir: PathBuf::from("."),
         }
@@ -137,6 +163,11 @@ impl Config {
         if self.server.max_concurrent_queries == 0 || self.server.max_tcp_connections == 0 {
             return Err("server limits must be greater than zero".into());
         }
+        if self.rate_limit.ipv4_prefix_len > 32 || self.rate_limit.ipv6_prefix_len > 128 {
+            return Err(
+                "rate_limit prefix lengths must be at most 32 (IPv4) and 128 (IPv6)".into(),
+            );
+        }
         if self.cache.max_entries == 0 {
             return Err("cache.max_entries must be greater than zero".into());
         }
@@ -179,6 +210,17 @@ impl Config {
             max_concurrent_queries: self.server.max_concurrent_queries,
             max_tcp_connections: self.server.max_tcp_connections,
             tcp_idle_timeout: Duration::from_secs(self.server.tcp_idle_timeout_secs),
+        }
+    }
+
+    pub fn rate_limit_config(&self) -> RateLimitConfig {
+        RateLimitConfig {
+            responses_per_second: self.rate_limit.responses_per_second,
+            slip: self.rate_limit.slip,
+            queries_per_second: self.rate_limit.queries_per_second,
+            ipv4_prefix_len: self.rate_limit.ipv4_prefix_len,
+            ipv6_prefix_len: self.rate_limit.ipv6_prefix_len,
+            ..RateLimitConfig::default()
         }
     }
 

@@ -4,7 +4,7 @@ use std::collections::HashMap;
 use std::future::Future;
 use std::net::{IpAddr, SocketAddr};
 use std::pin::Pin;
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use oakdns_proto::dnssec::{Security, anchors};
@@ -115,10 +115,14 @@ struct Delegation {
     expires: Instant,
 }
 
+type InFlight = tokio::sync::OnceCell<std::result::Result<Answer, String>>;
+
 pub struct Resolver {
     pub(crate) config: ResolverConfig,
     cache: Cache,
     nsec_cache: NsecCache,
+    /// Resolutions in progress, shared by concurrent identical requests.
+    inflight: Mutex<HashMap<(String, RecordType), Arc<InFlight>>>,
     delegations: Mutex<HashMap<String, Delegation>>,
     pub(crate) trust: Mutex<HashMap<String, (ZoneTrust, Instant)>>,
     pub(crate) anchors: Vec<Ds>,
@@ -129,6 +133,7 @@ impl Resolver {
         Resolver {
             cache: Cache::new(config.cache.clone()),
             nsec_cache: NsecCache::new(config.cache.max_entries),
+            inflight: Mutex::new(HashMap::new()),
             config,
             delegations: Mutex::new(HashMap::new()),
             trust: Mutex::new(HashMap::new()),
@@ -157,10 +162,43 @@ impl Resolver {
     }
 
     /// Resolves `qname`/`qtype`, validating with DNSSEC when enabled.
+    ///
+    /// Concurrent calls for the same question share one resolution, so a
+    /// burst of identical queries (a popular name expiring, or a flood)
+    /// costs one set of upstream queries.
     pub async fn resolve(&self, qname: &str, qtype: RecordType) -> Result<Answer> {
         let qname = name::normalize(qname)?;
-        let mut ctx = Ctx { queries: 0 };
-        self.resolve_inner(qname, qtype, true, 0, &mut ctx).await
+        if let Some(hit) = self.cache.get(&qname, qtype)
+            && (!self.config.dnssec_validation || hit.security != Security::Indeterminate)
+        {
+            return Ok(hit);
+        }
+        let key = (qname.clone(), qtype);
+        let cell = self
+            .inflight
+            .lock()
+            .expect("inflight lock")
+            .entry(key.clone())
+            .or_default()
+            .clone();
+        // If the task doing the work is cancelled (its client went away),
+        // one of the waiters takes over.
+        let result = cell
+            .get_or_init(|| async {
+                let mut ctx = Ctx { queries: 0 };
+                self.resolve_inner(qname, qtype, true, 0, &mut ctx)
+                    .await
+                    .map_err(|e| e.to_string())
+            })
+            .await
+            .clone();
+        {
+            let mut inflight = self.inflight.lock().expect("inflight lock");
+            if inflight.get(&key).is_some_and(|c| Arc::ptr_eq(c, &cell)) {
+                inflight.remove(&key);
+            }
+        }
+        result.map_err(Error::Resolve)
     }
 
     pub(crate) fn resolve_inner<'a>(
@@ -669,5 +707,94 @@ mod tests {
         // Upward or sideways referrals are rejected.
         assert_eq!(referral_cut(&msg, "www.example.com", "com"), None);
         assert_eq!(referral_cut(&msg, "www.example.org", ""), None);
+    }
+
+    /// A forwarder that answers slowly and counts the queries it gets.
+    async fn slow_forwarder(count: Arc<std::sync::atomic::AtomicUsize>) -> SocketAddr {
+        let socket = Arc::new(tokio::net::UdpSocket::bind("127.0.0.1:0").await.unwrap());
+        let addr = socket.local_addr().unwrap();
+        tokio::spawn(async move {
+            let mut buf = vec![0u8; 2048];
+            loop {
+                let Ok((len, peer)) = socket.recv_from(&mut buf).await else {
+                    continue;
+                };
+                let Ok(query) = Message::from_bytes(&buf[..len]) else {
+                    continue;
+                };
+                count.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                let socket = socket.clone();
+                tokio::spawn(async move {
+                    tokio::time::sleep(Duration::from_millis(200)).await;
+                    let mut resp = Message::response_to(&query);
+                    resp.header.recursion_available = true;
+                    let q = &query.questions[0];
+                    resp.answers.push(Record::new(
+                        q.name.clone(),
+                        300,
+                        RData::A(Ipv4Addr::LOCALHOST),
+                    ));
+                    let _ = socket.send_to(&resp.to_bytes(4096).unwrap(), peer).await;
+                });
+            }
+        });
+        addr
+    }
+
+    #[tokio::test]
+    async fn concurrent_identical_queries_are_coalesced() {
+        let count = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let forwarder = slow_forwarder(count.clone()).await;
+        let resolver = Arc::new(Resolver::new(ResolverConfig {
+            forwarders: vec![forwarder],
+            dnssec_validation: false,
+            ..ResolverConfig::default()
+        }));
+        let mut tasks = Vec::new();
+        for _ in 0..25 {
+            let r = resolver.clone();
+            tasks.push(tokio::spawn(async move {
+                r.resolve("same.test", RecordType::A).await
+            }));
+        }
+        for t in tasks {
+            assert_eq!(t.await.unwrap().unwrap().answers.len(), 1);
+        }
+        assert_eq!(count.load(std::sync::atomic::Ordering::SeqCst), 1);
+        assert!(resolver.inflight.lock().unwrap().is_empty());
+
+        // Different questions are not merged.
+        let (a, b) = tokio::join!(
+            resolver.resolve("one.test", RecordType::A),
+            resolver.resolve("two.test", RecordType::A)
+        );
+        assert!(a.is_ok() && b.is_ok());
+        assert_eq!(count.load(std::sync::atomic::Ordering::SeqCst), 3);
+    }
+
+    #[tokio::test]
+    async fn a_cancelled_leader_is_replaced() {
+        let count = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let forwarder = slow_forwarder(count.clone()).await;
+        let resolver = Arc::new(Resolver::new(ResolverConfig {
+            forwarders: vec![forwarder],
+            dnssec_validation: false,
+            ..ResolverConfig::default()
+        }));
+        let leader = {
+            let r = resolver.clone();
+            tokio::spawn(async move { r.resolve("x.test", RecordType::A).await })
+        };
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        let follower = {
+            let r = resolver.clone();
+            tokio::spawn(async move { r.resolve("x.test", RecordType::A).await })
+        };
+        tokio::time::sleep(Duration::from_millis(20)).await;
+        leader.abort();
+        assert!(
+            follower.await.unwrap().is_ok(),
+            "the waiter finishes the work"
+        );
     }
 }

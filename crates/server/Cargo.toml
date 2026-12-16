@@ -1,0 +1,26 @@
+[package]
+name = "oakdns-server"
+description = "Authoritative zones and UDP/TCP transports for the oakdns DNS server"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+authors.workspace = true
+readme = "../../README.md"
+keywords = ["dns", "dnssec"]
+categories = ["network-programming"]
+
+[dependencies]
+oakdns-proto.workspace = true
+oakdns-resolver.workspace = true
+data-encoding.workspace = true
+tokio.workspace = true
+tracing.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
+
+[lints]
+workspace = true

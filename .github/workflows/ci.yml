@@ -58,7 +58,12 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
-      - uses: dtolnay/rust-toolchain@1.120
+      # Pin the toolchain through `with`, not the action ref: Dependabot reads
+      # a ref like @1.88 as an action version and "bumps" it to a Rust release
+      # that does not exist. Keep this in step with rust-version in Cargo.toml.
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: "1.88"
       - uses: Swatinem/rust-cache@v2
       - run: cargo check --workspace --all-targets --locked
 

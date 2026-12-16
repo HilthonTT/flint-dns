@@ -423,6 +423,21 @@ async fn resolves_and_validates_a_private_hierarchy() {
     let nx = r.resolve("nope.example.test", RecordType::A).await.unwrap();
     assert_eq!((nx.rcode, nx.security), (Rcode::NXDOMAIN, Security::Secure));
 
+    // The validated NSEC records cover other names too (RFC 8198): answered
+    // without asking upstream.
+    let before = r.stats();
+    let nx2 = r
+        .resolve("nope2.example.test", RecordType::A)
+        .await
+        .unwrap();
+    assert_eq!(
+        (nx2.rcode, nx2.security),
+        (Rcode::NXDOMAIN, Security::Secure)
+    );
+    let after = r.stats();
+    assert_eq!(after.upstream_queries, before.upstream_queries);
+    assert_eq!(after.nsec_synthesized, before.nsec_synthesized + 1);
+
     // test. uses NSEC3: hashed denial and opt-out insecure delegations.
     let nx3 = r.resolve("nope.test", RecordType::A).await.unwrap();
     assert_eq!(

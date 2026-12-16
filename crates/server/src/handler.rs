@@ -14,6 +14,7 @@ use oakdns_resolver::Resolver;
 
 use crate::acl::Acl;
 use crate::authority::{Zone, ZoneSet};
+use crate::metrics::Metrics;
 use crate::ratelimit::{RateLimiter, Verdict, slipped};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -34,6 +35,7 @@ pub struct Handler {
     recursion_acl: Acl,
     max_udp_payload: u16,
     rate_limiter: Option<RateLimiter>,
+    metrics: Metrics,
     /// Secondary zones: who may NOTIFY us, and how to wake the refresher.
     secondaries: RwLock<HashMap<String, Secondary>>,
 }
@@ -60,6 +62,7 @@ impl Handler {
             recursion_acl,
             max_udp_payload: max_udp_payload.max(MIN_UDP_PAYLOAD),
             rate_limiter: None,
+            metrics: Metrics::default(),
             secondaries: RwLock::new(HashMap::new()),
         }
     }
@@ -105,6 +108,10 @@ impl Handler {
             .insert(origin.to_string(), Secondary { primaries, wake });
     }
 
+    pub fn metrics(&self) -> &Metrics {
+        &self.metrics
+    }
+
     pub fn resolver(&self) -> Option<&Arc<Resolver>> {
         self.resolver.as_ref()
     }
@@ -128,6 +135,7 @@ impl Handler {
             && matches!(q.qtype, RecordType::AXFR | RecordType::IXFR)
             && q.qclass == CLASS_IN
         {
+            self.metrics.query(transport);
             return self.transfer(&req, client);
         }
         self.handle(data, client, transport)
@@ -147,12 +155,15 @@ impl Handler {
         };
         let zones = self.zones();
         let Some(zone) = zones.get(&q.name) else {
+            self.metrics.transfer(false);
             return reply(Rcode::NOTAUTH);
         };
         if !zone.allows_transfer(client) {
             tracing::info!(%client, zone = %name::fqdn(&q.name), "zone transfer refused");
+            self.metrics.transfer(false);
             return reply(Rcode::REFUSED);
         }
+        self.metrics.transfer(true);
         if q.qtype == RecordType::IXFR {
             let client_serial = req.authorities.iter().find_map(|r| match &r.rdata {
                 RData::SOA(s) if r.name == q.name => Some(s.serial),
@@ -206,6 +217,7 @@ impl Handler {
         match secondaries.get(&q.name) {
             Some(s) if s.primaries.contains(&client) => {
                 tracing::info!(%client, zone = %name::fqdn(&q.name), "NOTIFY received");
+                self.metrics.notify();
                 s.wake.notify_one();
                 resp.header.authoritative = true;
             }
@@ -236,10 +248,12 @@ impl Handler {
         if req.header.response {
             return None;
         }
+        self.metrics.query(transport);
         if let Some(rl) = &self.rate_limiter
             && !rl.allow_query(client)
         {
             tracing::debug!(%client, "query quota exceeded");
+            self.metrics.quota_exceeded();
             if transport == Transport::Udp {
                 return None;
             }
@@ -251,7 +265,9 @@ impl Handler {
         if transport == Transport::Udp
             && let Some(rl) = &self.rate_limiter
         {
-            match rl.check_response(client, &resp) {
+            let verdict = rl.check_response(client, &resp);
+            self.metrics.rate_limited(verdict);
+            match verdict {
                 Verdict::Send => {}
                 Verdict::Slip => resp = slipped(&resp),
                 Verdict::Drop => {
@@ -269,6 +285,7 @@ impl Handler {
                 .map_or(MIN_UDP_PAYLOAD, |e| e.udp_payload.min(self.max_udp_payload))
                 as usize,
         };
+        self.metrics.response(resp.rcode());
         match resp.to_bytes_truncated(limit) {
             Ok(bytes) => Some(bytes),
             Err(e) => {
@@ -340,6 +357,7 @@ impl Handler {
                 resp.answers = ans.answers;
                 resp.authorities = ans.authorities;
                 resp.additionals = ans.additionals;
+                self.metrics.authoritative();
                 tracing::debug!(%client, qname = %name::fqdn(qname), %qtype, rcode = %resp.rcode(), "authoritative");
                 return resp;
             }
@@ -355,6 +373,7 @@ impl Handler {
             .expect("checked by recursion_allowed");
         match resolver.resolve(qname, qtype).await {
             Ok(answer) => {
+                self.metrics.recursive(answer.security);
                 let cd = req.header.checking_disabled;
                 if answer.security == Security::Bogus && !cd {
                     tracing::info!(%client, qname = %name::fqdn(qname), %qtype, "bogus answer, SERVFAIL");

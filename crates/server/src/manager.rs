@@ -228,6 +228,7 @@ impl ZoneManager {
                 Ok(zone) => {
                     let zone = Arc::new(zone.with_transfer_acl(config.allow_transfer.clone()));
                     tracing::info!(zone = %name::fqdn(&config.origin), serial = zone.serial(), "zone re-signed");
+                    self.handler.metrics().zone_signed();
                     self.handler.put_zone(zone.clone());
                     self.send_notifies(&config, &zone);
                 }
@@ -250,6 +251,7 @@ impl ZoneManager {
             let current = self.handler.zones().get(&config.origin).cloned();
             let wait = match self.refresh(&config, primaries, current.as_deref()).await {
                 Ok(new_zone) => {
+                    self.handler.metrics().zone_refresh(true);
                     last_success = Instant::now();
                     if let Some(zone) = new_zone {
                         let zone = Arc::new(zone);
@@ -269,6 +271,7 @@ impl ZoneManager {
                     Duration::from_secs(refresh.unwrap_or(300) as u64)
                 }
                 Err(e) => {
+                    self.handler.metrics().zone_refresh(false);
                     tracing::warn!(zone = %name::fqdn(&config.origin), error = %e, "zone refresh failed");
                     if let Some(zone) = &current {
                         let expire = Duration::from_secs(zone.timers().2 as u64);

@@ -39,6 +39,8 @@ pub struct ServerSection {
     pub doh_path: String,
     /// DNS-over-QUIC addresses (needs [tls]).
     pub doq_listen: Vec<SocketAddr>,
+    /// Prometheus `/metrics` and `/health` over plain HTTP.
+    pub metrics_listen: Option<SocketAddr>,
 }
 
 /// Certificate for DoT, DoH and DoQ (PEM files; reloaded on SIGHUP).
@@ -167,6 +169,7 @@ impl Default for ServerSection {
             doh_listen: defaults.doh_listen,
             doh_path: defaults.doh_path,
             doq_listen: defaults.doq_listen,
+            metrics_listen: defaults.metrics_listen,
         }
     }
 }
@@ -336,6 +339,7 @@ impl Config {
             doh_listen: self.server.doh_listen.clone(),
             doh_path: self.server.doh_path.clone(),
             doq_listen: self.server.doq_listen.clone(),
+            metrics_listen: self.server.metrics_listen,
             ..ServerConfig::default()
         }
     }

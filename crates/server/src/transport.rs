@@ -41,6 +41,8 @@ pub struct ServerConfig {
     pub doq_listen: Vec<SocketAddr>,
     /// Time allowed for a TLS handshake.
     pub tls_handshake_timeout: Duration,
+    /// Plain-HTTP listener for `/metrics` (Prometheus) and `/health`.
+    pub metrics_listen: Option<SocketAddr>,
 }
 
 impl ServerConfig {
@@ -61,6 +63,7 @@ impl Default for ServerConfig {
             doh_path: "/dns-query".into(),
             doq_listen: Vec::new(),
             tls_handshake_timeout: Duration::from_secs(5),
+            metrics_listen: None,
         }
     }
 }
@@ -73,6 +76,7 @@ pub struct Server {
     dot: Vec<(TcpListener, TlsAcceptor)>,
     doh: Vec<(TcpListener, TlsAcceptor)>,
     doq: Vec<quinn::Endpoint>,
+    metrics: Option<TcpListener>,
 }
 
 impl Server {
@@ -122,6 +126,10 @@ impl Server {
                 doq.push(quinn::Endpoint::server(quic.clone(), *addr)?);
             }
         }
+        let metrics = match config.metrics_listen {
+            Some(addr) => Some(TcpListener::bind(addr).await?),
+            None => None,
+        };
         Ok(Server {
             config,
             handler,
@@ -130,7 +138,13 @@ impl Server {
             dot,
             doh,
             doq,
+            metrics,
         })
+    }
+
+    /// Bound metrics address (useful with port 0).
+    pub fn metrics_addr(&self) -> Option<SocketAddr> {
+        self.metrics.as_ref().and_then(|l| l.local_addr().ok())
     }
 
     /// Bound DoT, DoH and DoQ addresses (useful with port 0).
@@ -203,6 +217,10 @@ impl Server {
                 self.config.clone(),
                 doh_path.clone(),
             ));
+        }
+        if let Some(listener) = self.metrics {
+            tracing::info!(addr = %listener.local_addr().map(|a| a.to_string()).unwrap_or_default(), "serving metrics on /metrics");
+            tasks.spawn(crate::metrics::serve(listener, self.handler.clone()));
         }
         for endpoint in self.doq {
             tracing::info!(addr = %endpoint.local_addr().map(|a| a.to_string()).unwrap_or_default(), "listening for DNS-over-QUIC");

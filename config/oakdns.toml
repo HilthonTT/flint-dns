@@ -15,6 +15,9 @@ dot_listen = []
 doh_listen = []
 doh_path = "/dns-query"
 doq_listen = []
+# Prometheus metrics on http://<addr>/metrics and a /health probe. Plain
+# HTTP with no authentication: bind it to loopback or a private network.
+# metrics_listen = "127.0.0.1:9153"
 
 # PEM certificate chain and private key for DoT/DoH/DoQ. Reloaded on SIGHUP,
 # so renewed certificates (e.g. from ACME) apply without a restart.

@@ -15,6 +15,7 @@ use rand::seq::SliceRandom;
 use crate::aggressive::NsecCache;
 use crate::cache::{Cache, CacheConfig, CachedAnswer};
 use crate::client::{self, QueryOptions};
+use crate::stats::{Counters, Stats};
 use crate::validator::ZoneTrust;
 
 /// The answer to a question, as produced by the resolver.
@@ -121,6 +122,7 @@ pub struct Resolver {
     pub(crate) config: ResolverConfig,
     cache: Cache,
     nsec_cache: NsecCache,
+    counters: Counters,
     /// Resolutions in progress, shared by concurrent identical requests.
     inflight: Mutex<HashMap<(String, RecordType), Arc<InFlight>>>,
     delegations: Mutex<HashMap<String, Delegation>>,
@@ -134,6 +136,7 @@ impl Resolver {
             cache: Cache::new(config.cache.clone()),
             nsec_cache: NsecCache::new(config.cache.max_entries),
             inflight: Mutex::new(HashMap::new()),
+            counters: Counters::default(),
             config,
             delegations: Mutex::new(HashMap::new()),
             trust: Mutex::new(HashMap::new()),
@@ -155,6 +158,14 @@ impl Resolver {
         &self.cache
     }
 
+    /// Counters since startup.
+    pub fn stats(&self) -> Stats {
+        Stats {
+            cache_entries: self.cache.len() as u64,
+            ..self.counters.snapshot()
+        }
+    }
+
     /// Empties the answer cache and the cached NSEC proofs.
     pub fn clear_cache(&self) {
         self.cache.clear();
@@ -171,16 +182,18 @@ impl Resolver {
         if let Some(hit) = self.cache.get(&qname, qtype)
             && (!self.config.dnssec_validation || hit.security != Security::Indeterminate)
         {
+            Counters::bump(&self.counters.cache_hits);
             return Ok(hit);
         }
+        Counters::bump(&self.counters.cache_misses);
         let key = (qname.clone(), qtype);
-        let cell = self
-            .inflight
-            .lock()
-            .expect("inflight lock")
-            .entry(key.clone())
-            .or_default()
-            .clone();
+        let cell = {
+            let mut inflight = self.inflight.lock().expect("inflight lock");
+            if inflight.contains_key(&key) {
+                Counters::bump(&self.counters.coalesced);
+            }
+            inflight.entry(key.clone()).or_default().clone()
+        };
         // If the task doing the work is cancelled (its client went away),
         // one of the waiters takes over.
         let result = cell
@@ -224,6 +237,7 @@ impl Resolver {
                 && let Some(synth) = self.nsec_cache.lookup(&qname, qtype)
             {
                 tracing::debug!(qname = %name::fqdn(&qname), %qtype, rcode = %synth.rcode, "synthesized from cached NSEC");
+                Counters::bump(&self.counters.nsec_synthesized);
                 return Ok(synth);
             }
 
@@ -289,15 +303,18 @@ impl Resolver {
             if ctx.queries > self.config.max_queries_per_request {
                 return Err(Error::Resolve("query budget exhausted".into()));
             }
+            Counters::bump(&self.counters.upstream_queries);
             match client::query(server, qname, qtype, opts).await {
                 Ok(resp) if matches!(resp.rcode(), Rcode::NOERROR | Rcode::NXDOMAIN) => {
                     return Ok(resp);
                 }
                 Ok(resp) => {
+                    Counters::bump(&self.counters.upstream_failures);
                     tracing::debug!(%server, rcode = %resp.rcode(), "upstream error");
                     last_err = Error::Resolve(format!("{server} answered {}", resp.rcode()));
                 }
                 Err(e) => {
+                    Counters::bump(&self.counters.upstream_failures);
                     tracing::debug!(%server, error = %e, "upstream query failed");
                     last_err = e;
                 }
@@ -762,6 +779,8 @@ mod tests {
         }
         assert_eq!(count.load(std::sync::atomic::Ordering::SeqCst), 1);
         assert!(resolver.inflight.lock().unwrap().is_empty());
+        let stats = resolver.stats();
+        assert_eq!((stats.upstream_queries, stats.coalesced), (1, 24));
 
         // Different questions are not merged.
         let (a, b) = tokio::join!(

@@ -568,6 +568,11 @@ pub struct ZoneSet {
 }
 
 impl ZoneSet {
+    /// Number of zones.
+    pub fn len(&self) -> usize {
+        self.zones.len()
+    }
+
     pub fn new(zones: Vec<Zone>) -> Result<ZoneSet, String> {
         ZoneSet::from_shared(zones.into_iter().map(Arc::new).collect())
     }

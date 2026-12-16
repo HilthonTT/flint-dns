@@ -16,6 +16,7 @@ pub struct Config {
     pub recursion: RecursionSection,
     pub cache: CacheSection,
     pub rate_limit: RateLimitSection,
+    pub tls: TlsSection,
     pub zones: Vec<ZoneSection>,
     /// Directory the config was loaded from; relative zone paths resolve
     /// against it.
@@ -31,6 +32,21 @@ pub struct ServerSection {
     pub max_concurrent_queries: usize,
     pub max_tcp_connections: usize,
     pub tcp_idle_timeout_secs: u64,
+    /// DNS-over-TLS addresses (needs [tls]).
+    pub dot_listen: Vec<SocketAddr>,
+    /// DNS-over-HTTPS addresses (needs [tls]).
+    pub doh_listen: Vec<SocketAddr>,
+    pub doh_path: String,
+    /// DNS-over-QUIC addresses (needs [tls]).
+    pub doq_listen: Vec<SocketAddr>,
+}
+
+/// Certificate for DoT, DoH and DoQ (PEM files; reloaded on SIGHUP).
+#[derive(Debug, Default, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct TlsSection {
+    pub cert_file: Option<PathBuf>,
+    pub key_file: Option<PathBuf>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -131,6 +147,7 @@ impl Default for Config {
             recursion: RecursionSection::default(),
             cache: CacheSection::default(),
             rate_limit: RateLimitSection::default(),
+            tls: TlsSection::default(),
             zones: Vec::new(),
             base_dir: PathBuf::from("."),
         }
@@ -146,6 +163,10 @@ impl Default for ServerSection {
             max_concurrent_queries: defaults.max_concurrent_queries,
             max_tcp_connections: defaults.max_tcp_connections,
             tcp_idle_timeout_secs: defaults.tcp_idle_timeout.as_secs(),
+            dot_listen: defaults.dot_listen,
+            doh_listen: defaults.doh_listen,
+            doh_path: defaults.doh_path,
+            doq_listen: defaults.doq_listen,
         }
     }
 }
@@ -217,6 +238,14 @@ impl Config {
         }
         self.forwarders()?;
         self.zone_configs()?;
+        if !self.server.doh_path.starts_with('/') {
+            return Err("server.doh_path must start with /".into());
+        }
+        if self.server_config().needs_tls() && self.tls_files().is_none() {
+            return Err(
+                "dot_listen/doh_listen/doq_listen need [tls] cert_file and key_file".into(),
+            );
+        }
         Ok(())
     }
 
@@ -303,7 +332,20 @@ impl Config {
             max_concurrent_queries: self.server.max_concurrent_queries,
             max_tcp_connections: self.server.max_tcp_connections,
             tcp_idle_timeout: Duration::from_secs(self.server.tcp_idle_timeout_secs),
+            dot_listen: self.server.dot_listen.clone(),
+            doh_listen: self.server.doh_listen.clone(),
+            doh_path: self.server.doh_path.clone(),
+            doq_listen: self.server.doq_listen.clone(),
+            ..ServerConfig::default()
         }
+    }
+
+    /// Certificate and key paths, when both are configured.
+    pub fn tls_files(&self) -> Option<(PathBuf, PathBuf)> {
+        Some((
+            self.resolve_path(self.tls.cert_file.as_deref()?),
+            self.resolve_path(self.tls.key_file.as_deref()?),
+        ))
     }
 
     pub fn rate_limit_config(&self) -> RateLimitConfig {
@@ -415,5 +457,11 @@ mod tests {
             }
         ));
         assert_eq!(s.validity, Duration::from_secs(14 * 86_400));
+
+        let c: Config = toml::from_str("[server]\ndot_listen = [\"127.0.0.1:853\"]\n").unwrap();
+        assert!(
+            c.validate().is_err(),
+            "encrypted transports need a certificate"
+        );
     }
 }

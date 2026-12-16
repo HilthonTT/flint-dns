@@ -13,7 +13,9 @@ use oakdns_proto::dnssec::now;
 use oakdns_proto::dnssec::sign::{Denial, sign_zone_with};
 use oakdns_proto::{RData, Record, name, zonefile};
 use oakdns_resolver::Resolver;
-use oakdns_server::{Acl, Handler, RateLimiter, Server, Zone, ZoneManager, load_zones, signing};
+use oakdns_server::{
+    Acl, CertStore, Handler, RateLimiter, Server, Zone, ZoneManager, load_zones, signing,
+};
 
 use crate::config::Config;
 
@@ -127,6 +129,10 @@ fn run_server(config_path: Option<&Path>, check: bool) -> Result<(), String> {
         );
     }
     let resolver_config = config.resolver_config()?;
+    let certs = match config.tls_files() {
+        Some((cert, key)) => Some(CertStore::load(&cert, &key)?),
+        None => None,
+    };
     if check {
         println!("configuration OK ({} zone(s))", zones.zones().len());
         return Ok(());
@@ -145,15 +151,15 @@ fn run_server(config_path: Option<&Path>, check: bool) -> Result<(), String> {
             Handler::new(zones, resolver, acl, config.server.max_udp_payload)
                 .with_rate_limiter(RateLimiter::new(config.rate_limit_config())),
         );
-        let server = Server::bind(config.server_config(), handler.clone())
+        let server = Server::bind_with_tls(config.server_config(), handler.clone(), certs.clone())
             .await
-            .map_err(|e| format!("cannot bind {:?}: {e}", config.server.listen))?;
+            .map_err(|e| format!("cannot bind listeners: {e}"))?;
 
         let manager = ZoneManager::new(zone_configs, handler.clone());
         manager.start();
 
         #[cfg(unix)]
-        tokio::spawn(reload_on_sighup(manager, handler));
+        tokio::spawn(reload_on_sighup(manager, handler, certs));
 
         server.run(shutdown_signal()).await;
         Ok(())
@@ -161,13 +167,25 @@ fn run_server(config_path: Option<&Path>, check: bool) -> Result<(), String> {
 }
 
 #[cfg(unix)]
-async fn reload_on_sighup(manager: Arc<ZoneManager>, handler: Arc<Handler>) {
+async fn reload_on_sighup(
+    manager: Arc<ZoneManager>,
+    handler: Arc<Handler>,
+    certs: Option<Arc<CertStore>>,
+) {
     use tokio::signal::unix::{SignalKind, signal};
     let Ok(mut hup) = signal(SignalKind::hangup()) else {
         tracing::warn!("cannot install SIGHUP handler; zone reloads disabled");
         return;
     };
     while hup.recv().await.is_some() {
+        if let Some(certs) = &certs {
+            match certs.reload() {
+                Ok(()) => tracing::info!("reloaded TLS certificate"),
+                Err(e) => {
+                    tracing::error!("TLS certificate reload failed, keeping the old one: {e}")
+                }
+            }
+        }
         match manager.reload() {
             Ok(count) => {
                 if let Some(resolver) = handler.resolver() {

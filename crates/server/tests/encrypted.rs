@@ -1,0 +1,234 @@
+//! DNS over TLS, HTTPS and QUIC end to end, with a self-signed certificate.
+
+use std::net::SocketAddr;
+use std::path::Path;
+use std::sync::Arc;
+use std::time::Duration;
+
+use bytes::Bytes;
+use data_encoding::BASE64URL_NOPAD;
+use http_body_util::{BodyExt, Full};
+use hyper_util::rt::{TokioExecutor, TokioIo};
+use oakdns_proto::message::MAX_MESSAGE_LEN;
+use oakdns_proto::{Message, RData, RecordType, zonefile};
+use oakdns_server::{Acl, CertStore, Handler, Server, ServerConfig, Zone, ZoneSet};
+use rustls_pki_types::{CertificateDer, ServerName};
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::net::TcpStream;
+
+const ZONE: &str = "$ORIGIN enc.test.\n$TTL 300\n@ SOA ns host 1 60 30 600 60\n@ NS ns\nns A 192.0.2.1\nwww A 192.0.2.80\n";
+
+struct Tls {
+    der: CertificateDer<'static>,
+}
+
+fn write_cert(dir: &Path) -> Tls {
+    let rcgen::CertifiedKey { cert, signing_key } =
+        rcgen::generate_simple_self_signed(vec!["localhost".into()]).unwrap();
+    std::fs::write(dir.join("cert.pem"), cert.pem()).unwrap();
+    std::fs::write(dir.join("key.pem"), signing_key.serialize_pem()).unwrap();
+    Tls {
+        der: cert.der().clone(),
+    }
+}
+
+fn client_config(tls: &Tls, alpn: &[u8]) -> Arc<rustls::ClientConfig> {
+    let mut roots = rustls::RootCertStore::empty();
+    roots.add(tls.der.clone()).unwrap();
+    #[allow(deprecated)]
+    let provider = rustls::crypto::ring::default_provider();
+    let mut config = rustls::ClientConfig::builder_with_provider(Arc::new(provider))
+        .with_safe_default_protocol_versions()
+        .unwrap()
+        .with_root_certificates(roots)
+        .with_no_client_auth();
+    config.alpn_protocols = vec![alpn.to_vec()];
+    Arc::new(config)
+}
+
+async fn start(dir: &Path) -> (SocketAddr, SocketAddr, SocketAddr, Arc<CertStore>) {
+    let zone = Zone::new("enc.test", zonefile::parse(ZONE, "enc.test", "t").unwrap()).unwrap();
+    let handler = Arc::new(Handler::new(
+        ZoneSet::new(vec![zone]).unwrap(),
+        None,
+        Acl::default(),
+        1232,
+    ));
+    let certs = CertStore::load(&dir.join("cert.pem"), &dir.join("key.pem")).unwrap();
+    let any: SocketAddr = "127.0.0.1:0".parse().unwrap();
+    let config = ServerConfig {
+        listen: vec![any],
+        dot_listen: vec![any],
+        doh_listen: vec![any],
+        doq_listen: vec![any],
+        ..ServerConfig::default()
+    };
+    let server = Server::bind_with_tls(config, handler, Some(certs.clone()))
+        .await
+        .unwrap();
+    let (dot, doh, doq) = server.encrypted_addrs();
+    tokio::spawn(server.run(std::future::pending()));
+    (dot[0], doh[0], doq[0], certs)
+}
+
+fn query(id: u16) -> Vec<u8> {
+    Message::query(id, "www.enc.test", RecordType::A, None)
+        .to_bytes(MAX_MESSAGE_LEN)
+        .unwrap()
+}
+
+fn assert_www(bytes: &[u8]) {
+    let msg = Message::from_bytes(bytes).unwrap();
+    assert!(msg.header.authoritative);
+    assert_eq!(
+        msg.answers[0].rdata,
+        RData::A("192.0.2.80".parse().unwrap())
+    );
+}
+
+async fn dot_query(addr: SocketAddr, tls: &Tls) -> std::io::Result<Vec<u8>> {
+    let connector = tokio_rustls::TlsConnector::from(client_config(tls, b"dot"));
+    let tcp = TcpStream::connect(addr).await?;
+    let mut stream = connector
+        .connect(ServerName::try_from("localhost").unwrap(), tcp)
+        .await?;
+    let q = query(42);
+    let mut framed = (q.len() as u16).to_be_bytes().to_vec();
+    framed.extend_from_slice(&q);
+    stream.write_all(&framed).await?;
+    let len = stream.read_u16().await? as usize;
+    let mut buf = vec![0u8; len];
+    stream.read_exact(&mut buf).await?;
+    Ok(buf)
+}
+
+#[tokio::test]
+async fn dns_over_tls() {
+    let dir = tempfile::tempdir().unwrap();
+    let tls = write_cert(dir.path());
+    let (dot, _, _, certs) = start(dir.path()).await;
+    assert_www(&dot_query(dot, &tls).await.unwrap());
+
+    // A renewed certificate is picked up on reload, without a restart.
+    let renewed = write_cert(dir.path());
+    assert!(
+        dot_query(dot, &renewed).await.is_err(),
+        "still the old certificate"
+    );
+    certs.reload().unwrap();
+    assert_www(&dot_query(dot, &renewed).await.unwrap());
+}
+
+#[tokio::test]
+async fn dns_over_https() {
+    let dir = tempfile::tempdir().unwrap();
+    let tls = write_cert(dir.path());
+    let (_, doh, _, _) = start(dir.path()).await;
+    let name = ServerName::try_from("localhost").unwrap();
+
+    // HTTP/2 GET with base64url (RFC 8484 section 4.1).
+    let connector = tokio_rustls::TlsConnector::from(client_config(&tls, b"h2"));
+    let stream = connector
+        .connect(name.clone(), TcpStream::connect(doh).await.unwrap())
+        .await
+        .unwrap();
+    let (mut sender, conn) =
+        hyper::client::conn::http2::handshake(TokioExecutor::new(), TokioIo::new(stream))
+            .await
+            .unwrap();
+    tokio::spawn(conn);
+    let uri = format!(
+        "https://localhost/dns-query?dns={}",
+        BASE64URL_NOPAD.encode(&query(0))
+    );
+    let req = hyper::Request::get(uri)
+        .header("accept", "application/dns-message")
+        .body(Full::new(Bytes::new()))
+        .unwrap();
+    let resp = sender.send_request(req).await.unwrap();
+    assert_eq!(resp.status(), 200);
+    assert_eq!(resp.headers()["content-type"], "application/dns-message");
+    assert_eq!(resp.headers()["cache-control"], "max-age=300");
+    let body = resp.into_body().collect().await.unwrap().to_bytes();
+    assert_www(&body);
+
+    for (uri, status) in [
+        ("https://localhost/other", 404),
+        ("https://localhost/dns-query?dns=!!", 400),
+        ("https://localhost/dns-query", 400),
+    ] {
+        let req = hyper::Request::get(uri)
+            .body(Full::new(Bytes::new()))
+            .unwrap();
+        assert_eq!(
+            sender.send_request(req).await.unwrap().status(),
+            status,
+            "{uri}"
+        );
+    }
+
+    // HTTP/1.1 POST.
+    let connector = tokio_rustls::TlsConnector::from(client_config(&tls, b"http/1.1"));
+    let mut stream = connector
+        .connect(name, TcpStream::connect(doh).await.unwrap())
+        .await
+        .unwrap();
+    let q = query(0);
+    let head = format!(
+        "POST /dns-query HTTP/1.1\r\nhost: localhost\r\ncontent-type: application/dns-message\r\ncontent-length: {}\r\nconnection: close\r\n\r\n",
+        q.len()
+    );
+    stream.write_all(head.as_bytes()).await.unwrap();
+    stream.write_all(&q).await.unwrap();
+    let mut raw = Vec::new();
+    stream.read_to_end(&mut raw).await.unwrap();
+    let split = raw.windows(4).position(|w| w == b"\r\n\r\n").unwrap();
+    let head = String::from_utf8_lossy(&raw[..split]).to_lowercase();
+    assert!(head.starts_with("http/1.1 200"), "{head}");
+    assert_www(&raw[split + 4..]);
+}
+
+#[tokio::test]
+async fn dns_over_quic() {
+    let dir = tempfile::tempdir().unwrap();
+    let tls = write_cert(dir.path());
+    let (_, _, doq, _) = start(dir.path()).await;
+
+    let crypto =
+        quinn::crypto::rustls::QuicClientConfig::try_from(client_config(&tls, b"doq")).unwrap();
+    let mut endpoint = quinn::Endpoint::client("127.0.0.1:0".parse().unwrap()).unwrap();
+    endpoint.set_default_client_config(quinn::ClientConfig::new(Arc::new(crypto)));
+    let conn = endpoint.connect(doq, "localhost").unwrap().await.unwrap();
+
+    // Several queries, each on its own stream, over one connection.
+    for _ in 0..3 {
+        let (mut send, mut recv) = conn.open_bi().await.unwrap();
+        let q = query(0);
+        let mut framed = (q.len() as u16).to_be_bytes().to_vec();
+        framed.extend_from_slice(&q);
+        send.write_all(&framed).await.unwrap();
+        send.finish().unwrap();
+        let data = recv.read_to_end(65_537).await.unwrap();
+        assert_eq!(
+            u16::from_be_bytes([data[0], data[1]]) as usize,
+            data.len() - 2
+        );
+        assert_www(&data[2..]);
+    }
+
+    // A non-zero message ID is a protocol error (RFC 9250 section 4.2.1).
+    let (mut send, mut recv) = conn.open_bi().await.unwrap();
+    let q = query(7);
+    let mut framed = (q.len() as u16).to_be_bytes().to_vec();
+    framed.extend_from_slice(&q);
+    send.write_all(&framed).await.unwrap();
+    send.finish().unwrap();
+    assert!(recv.read_to_end(65_537).await.is_err());
+    let reason = tokio::time::timeout(Duration::from_secs(2), conn.closed())
+        .await
+        .unwrap();
+    assert!(
+        reason.to_string().contains("protocol error") || reason.to_string().contains("0x2"),
+        "{reason}"
+    );
+}

@@ -20,6 +20,12 @@ use crate::ratelimit::{RateLimiter, Verdict, slipped};
 pub enum Transport {
     Udp,
     Tcp,
+    /// DNS over TLS.
+    Tls,
+    /// DNS over HTTPS.
+    Https,
+    /// DNS over QUIC.
+    Quic,
 }
 
 pub struct Handler {
@@ -256,7 +262,7 @@ impl Handler {
         }
 
         let limit = match transport {
-            Transport::Tcp => MAX_MESSAGE_LEN,
+            Transport::Tcp | Transport::Tls | Transport::Https | Transport::Quic => MAX_MESSAGE_LEN,
             Transport::Udp => req
                 .edns
                 .as_ref()

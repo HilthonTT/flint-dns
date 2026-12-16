@@ -9,6 +9,18 @@ max_udp_payload = 1232
 max_concurrent_queries = 4096
 max_tcp_connections = 512
 tcp_idle_timeout_secs = 10
+# Encrypted transports; all need [tls]. Conventional ports: DoT 853/tcp,
+# DoH 443/tcp, DoQ 853/udp.
+dot_listen = []
+doh_listen = []
+doh_path = "/dns-query"
+doq_listen = []
+
+# PEM certificate chain and private key for DoT/DoH/DoQ. Reloaded on SIGHUP,
+# so renewed certificates (e.g. from ACME) apply without a restart.
+[tls]
+# cert_file = "/etc/letsencrypt/live/dns.example.com/fullchain.pem"
+# key_file = "/etc/letsencrypt/live/dns.example.com/privkey.pem"
 
 [recursion]
 enabled = true

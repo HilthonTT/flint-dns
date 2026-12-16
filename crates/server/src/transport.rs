@@ -1,6 +1,7 @@
-//! UDP and TCP listeners. Each request runs on its own task; concurrency is
-//! bounded so overload degrades by dropping work instead of exhausting
-//! memory.
+//! Listeners: UDP, TCP, and the encrypted transports DNS-over-TLS,
+//! DNS-over-HTTPS and DNS-over-QUIC. Each request runs on its own task;
+//! concurrency is bounded so overload degrades by dropping work instead of
+//! exhausting memory.
 
 use std::future::Future;
 use std::io;
@@ -9,13 +10,17 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use oakdns_proto::header::HEADER_LEN;
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream, UdpSocket};
 use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 use tokio::task::JoinSet;
 use tokio::time::timeout;
 
+use tokio_rustls::TlsAcceptor;
+
 use crate::handler::{Handler, Transport};
+use crate::tls::{ALPN_DOQ, ALPN_DOT, ALPN_H2, ALPN_HTTP11, CertStore};
+use crate::{doh, doq};
 
 #[derive(Clone, Debug)]
 pub struct ServerConfig {
@@ -26,6 +31,22 @@ pub struct ServerConfig {
     pub max_tcp_connections: usize,
     /// How long an idle TCP connection is kept open (RFC 7766).
     pub tcp_idle_timeout: Duration,
+    /// DNS-over-TLS listeners (RFC 7858; port 853 by convention).
+    pub dot_listen: Vec<SocketAddr>,
+    /// DNS-over-HTTPS listeners (RFC 8484; port 443 by convention).
+    pub doh_listen: Vec<SocketAddr>,
+    /// URL path for DoH requests.
+    pub doh_path: String,
+    /// DNS-over-QUIC listeners (RFC 9250; UDP port 853 by convention).
+    pub doq_listen: Vec<SocketAddr>,
+    /// Time allowed for a TLS handshake.
+    pub tls_handshake_timeout: Duration,
+}
+
+impl ServerConfig {
+    pub fn needs_tls(&self) -> bool {
+        !(self.dot_listen.is_empty() && self.doh_listen.is_empty() && self.doq_listen.is_empty())
+    }
 }
 
 impl Default for ServerConfig {
@@ -35,6 +56,11 @@ impl Default for ServerConfig {
             max_concurrent_queries: 4096,
             max_tcp_connections: 512,
             tcp_idle_timeout: Duration::from_secs(10),
+            dot_listen: Vec::new(),
+            doh_listen: Vec::new(),
+            doh_path: "/dns-query".into(),
+            doq_listen: Vec::new(),
+            tls_handshake_timeout: Duration::from_secs(5),
         }
     }
 }
@@ -44,12 +70,25 @@ pub struct Server {
     handler: Arc<Handler>,
     udp: Vec<Arc<UdpSocket>>,
     tcp: Vec<TcpListener>,
+    dot: Vec<(TcpListener, TlsAcceptor)>,
+    doh: Vec<(TcpListener, TlsAcceptor)>,
+    doq: Vec<quinn::Endpoint>,
 }
 
 impl Server {
     /// Binds UDP and TCP on every listen address. With port 0, TCP is bound
     /// to the same port the OS picked for UDP.
     pub async fn bind(config: ServerConfig, handler: Arc<Handler>) -> io::Result<Server> {
+        Server::bind_with_tls(config, handler, None).await
+    }
+
+    /// Like [`Server::bind`], also binding the encrypted transports, which
+    /// need a certificate.
+    pub async fn bind_with_tls(
+        config: ServerConfig,
+        handler: Arc<Handler>,
+        certs: Option<Arc<CertStore>>,
+    ) -> io::Result<Server> {
         let mut udp = Vec::new();
         let mut tcp = Vec::new();
         for addr in &config.listen {
@@ -58,12 +97,58 @@ impl Server {
             tcp.push(TcpListener::bind(actual).await?);
             udp.push(Arc::new(socket));
         }
+        let (mut dot, mut doh, mut doq) = (Vec::new(), Vec::new(), Vec::new());
+        if config.needs_tls() {
+            let certs = certs.ok_or_else(|| {
+                io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    "DoT/DoH/DoQ need a TLS certificate",
+                )
+            })?;
+            let dot_tls = TlsAcceptor::from(certs.server_config(&[ALPN_DOT], false));
+            for addr in &config.dot_listen {
+                dot.push((TcpListener::bind(addr).await?, dot_tls.clone()));
+            }
+            let doh_tls = TlsAcceptor::from(certs.server_config(&[ALPN_H2, ALPN_HTTP11], false));
+            for addr in &config.doh_listen {
+                doh.push((TcpListener::bind(addr).await?, doh_tls.clone()));
+            }
+            let quic = doq::server_config(
+                certs.server_config(&[ALPN_DOQ], true),
+                config.tcp_idle_timeout,
+            )
+            .map_err(|e| io::Error::new(io::ErrorKind::InvalidInput, e))?;
+            for addr in &config.doq_listen {
+                doq.push(quinn::Endpoint::server(quic.clone(), *addr)?);
+            }
+        }
         Ok(Server {
             config,
             handler,
             udp,
             tcp,
+            dot,
+            doh,
+            doq,
         })
+    }
+
+    /// Bound DoT, DoH and DoQ addresses (useful with port 0).
+    pub fn encrypted_addrs(&self) -> (Vec<SocketAddr>, Vec<SocketAddr>, Vec<SocketAddr>) {
+        (
+            self.dot
+                .iter()
+                .filter_map(|(l, _)| l.local_addr().ok())
+                .collect(),
+            self.doh
+                .iter()
+                .filter_map(|(l, _)| l.local_addr().ok())
+                .collect(),
+            self.doq
+                .iter()
+                .filter_map(|e| e.local_addr().ok())
+                .collect(),
+        )
     }
 
     pub fn local_addrs(&self) -> Vec<SocketAddr> {
@@ -94,6 +179,37 @@ impl Server {
                 self.handler.clone(),
                 connections.clone(),
                 self.config.tcp_idle_timeout,
+            ));
+        }
+
+        for (listener, tls) in self.dot {
+            tracing::info!(addr = %listener.local_addr().map(|a| a.to_string()).unwrap_or_default(), "listening for DNS-over-TLS");
+            tasks.spawn(serve_dot(
+                listener,
+                tls,
+                self.handler.clone(),
+                connections.clone(),
+                self.config.clone(),
+            ));
+        }
+        let doh_path: Arc<str> = self.config.doh_path.clone().into();
+        for (listener, tls) in self.doh {
+            tracing::info!(addr = %listener.local_addr().map(|a| a.to_string()).unwrap_or_default(), path = %doh_path, "listening for DNS-over-HTTPS");
+            tasks.spawn(serve_doh(
+                listener,
+                tls,
+                self.handler.clone(),
+                connections.clone(),
+                self.config.clone(),
+                doh_path.clone(),
+            ));
+        }
+        for endpoint in self.doq {
+            tracing::info!(addr = %endpoint.local_addr().map(|a| a.to_string()).unwrap_or_default(), "listening for DNS-over-QUIC");
+            tasks.spawn(doq::serve(
+                endpoint,
+                self.handler.clone(),
+                connections.clone(),
             ));
         }
 
@@ -160,17 +276,114 @@ async fn serve_tcp(
             handler.clone(),
             idle,
             permit,
+            Transport::Tcp,
         ));
     }
 }
 
+/// Accepts a TCP connection within the connection limit.
+async fn accept(
+    listener: &TcpListener,
+    limit: &Arc<Semaphore>,
+) -> Option<(TcpStream, SocketAddr, OwnedSemaphorePermit)> {
+    let (stream, peer) = match listener.accept().await {
+        Ok(x) => x,
+        Err(e) => {
+            tracing::warn!(error = %e, "accept failed");
+            tokio::time::sleep(Duration::from_millis(50)).await;
+            return None;
+        }
+    };
+    let Ok(permit) = limit.clone().try_acquire_owned() else {
+        tracing::warn!(%peer, "connection limit reached, closing connection");
+        return None;
+    };
+    Some((stream, peer, permit))
+}
+
+async fn serve_dot(
+    listener: TcpListener,
+    tls: TlsAcceptor,
+    handler: Arc<Handler>,
+    limit: Arc<Semaphore>,
+    config: ServerConfig,
+) {
+    loop {
+        let Some((stream, peer, permit)) = accept(&listener, &limit).await else {
+            continue;
+        };
+        let tls = tls.clone();
+        let handler = handler.clone();
+        let config = config.clone();
+        tokio::spawn(async move {
+            match timeout(config.tls_handshake_timeout, tls.accept(stream)).await {
+                Ok(Ok(stream)) => {
+                    serve_connection(
+                        stream,
+                        peer,
+                        handler,
+                        config.tcp_idle_timeout,
+                        permit,
+                        Transport::Tls,
+                    )
+                    .await
+                }
+                _ => tracing::debug!(%peer, "TLS handshake failed"),
+            }
+        });
+    }
+}
+
+async fn serve_doh(
+    listener: TcpListener,
+    tls: TlsAcceptor,
+    handler: Arc<Handler>,
+    limit: Arc<Semaphore>,
+    config: ServerConfig,
+    path: Arc<str>,
+) {
+    use hyper_util::rt::{TokioExecutor, TokioIo};
+    loop {
+        let Some((stream, peer, permit)) = accept(&listener, &limit).await else {
+            continue;
+        };
+        let tls = tls.clone();
+        let handler = handler.clone();
+        let path = path.clone();
+        let config = config.clone();
+        tokio::spawn(async move {
+            let _permit = permit;
+            let Ok(Ok(stream)) = timeout(config.tls_handshake_timeout, tls.accept(stream)).await
+            else {
+                tracing::debug!(%peer, "TLS handshake failed");
+                return;
+            };
+            let service = hyper::service::service_fn(move |req| {
+                doh::handle_request(req, handler.clone(), peer.ip(), path.clone())
+            });
+            let mut builder = hyper_util::server::conn::auto::Builder::new(TokioExecutor::new());
+            builder
+                .http1()
+                .timer(hyper_util::rt::TokioTimer::new())
+                .header_read_timeout(config.tcp_idle_timeout);
+            builder.http2().max_concurrent_streams(100);
+            let conn = builder.serve_connection(TokioIo::new(stream), service);
+            // Bound the connection's lifetime when idle clients linger.
+            if let Err(e) = conn.await {
+                tracing::debug!(%peer, error = %e, "DoH connection ended");
+            }
+        });
+    }
+}
+
 /// Serves length-prefixed queries on one connection until it goes idle.
-async fn serve_connection(
-    mut stream: TcpStream,
+async fn serve_connection<S: AsyncRead + AsyncWrite + Unpin>(
+    mut stream: S,
     peer: SocketAddr,
     handler: Arc<Handler>,
     idle: Duration,
     _permit: OwnedSemaphorePermit,
+    transport: Transport,
 ) {
     loop {
         let len = match timeout(idle, stream.read_u16()).await {
@@ -184,7 +397,7 @@ async fn serve_connection(
         if !matches!(timeout(idle, stream.read_exact(&mut buf)).await, Ok(Ok(_))) {
             return;
         }
-        for resp in handler.handle_stream(&buf, peer.ip(), Transport::Tcp).await {
+        for resp in handler.handle_stream(&buf, peer.ip(), transport).await {
             let mut framed = Vec::with_capacity(resp.len() + 2);
             framed.extend_from_slice(&(resp.len() as u16).to_be_bytes());
             framed.extend_from_slice(&resp);

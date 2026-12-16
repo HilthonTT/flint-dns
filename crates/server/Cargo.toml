@@ -16,12 +16,30 @@ categories = ["network-programming"]
 oakdns-proto.workspace = true
 oakdns-resolver.workspace = true
 rand.workspace = true
+rustls.workspace = true
+rustls-pki-types.workspace = true
+tokio-rustls.workspace = true
+quinn.workspace = true
+hyper.workspace = true
+hyper-util.workspace = true
+http-body-util.workspace = true
+bytes.workspace = true
 data-encoding.workspace = true
 tokio.workspace = true
 tracing.workspace = true
 
 [dev-dependencies]
 tempfile.workspace = true
+rcgen.workspace = true
+hyper = { workspace = true, features = ["client"] }
+quinn.workspace = true
+rustls.workspace = true
+rustls-pki-types.workspace = true
+tokio-rustls.workspace = true
+hyper-util.workspace = true
+http-body-util.workspace = true
+bytes.workspace = true
+data-encoding.workspace = true
 
 [lints]
 workspace = true

@@ -12,6 +12,7 @@ use oakdns_proto::rdata::Ds;
 use oakdns_proto::{Error, Message, RData, Rcode, Record, RecordType, Result, name};
 use rand::seq::SliceRandom;
 
+use crate::aggressive::NsecCache;
 use crate::cache::{Cache, CacheConfig, CachedAnswer};
 use crate::client::{self, QueryOptions};
 use crate::validator::ZoneTrust;
@@ -73,6 +74,9 @@ pub struct ResolverConfig {
     /// Upper bound on upstream queries per client request (protects against
     /// resolution loops and amplification by crafted delegations).
     pub max_queries_per_request: u32,
+    /// Answer from validated NSEC records already in the cache instead of
+    /// asking upstream (RFC 8198).
+    pub aggressive_nsec: bool,
     pub cache: CacheConfig,
 }
 
@@ -89,6 +93,7 @@ impl Default for ResolverConfig {
             ipv6: false,
             upstream_port: 53,
             max_queries_per_request: 150,
+            aggressive_nsec: true,
             cache: CacheConfig::default(),
         }
     }
@@ -113,6 +118,7 @@ struct Delegation {
 pub struct Resolver {
     pub(crate) config: ResolverConfig,
     cache: Cache,
+    nsec_cache: NsecCache,
     delegations: Mutex<HashMap<String, Delegation>>,
     pub(crate) trust: Mutex<HashMap<String, (ZoneTrust, Instant)>>,
     pub(crate) anchors: Vec<Ds>,
@@ -122,6 +128,7 @@ impl Resolver {
     pub fn new(config: ResolverConfig) -> Resolver {
         Resolver {
             cache: Cache::new(config.cache.clone()),
+            nsec_cache: NsecCache::new(config.cache.max_entries),
             config,
             delegations: Mutex::new(HashMap::new()),
             trust: Mutex::new(HashMap::new()),
@@ -141,6 +148,12 @@ impl Resolver {
 
     pub fn cache(&self) -> &Cache {
         &self.cache
+    }
+
+    /// Empties the answer cache and the cached NSEC proofs.
+    pub fn clear_cache(&self) {
+        self.cache.clear();
+        self.nsec_cache.clear();
     }
 
     /// Resolves `qname`/`qtype`, validating with DNSSEC when enabled.
@@ -168,6 +181,13 @@ impl Resolver {
             {
                 return Ok(hit);
             }
+            if validate
+                && self.config.aggressive_nsec
+                && let Some(synth) = self.nsec_cache.lookup(&qname, qtype)
+            {
+                tracing::debug!(qname = %name::fqdn(&qname), %qtype, rcode = %synth.rcode, "synthesized from cached NSEC");
+                return Ok(synth);
+            }
 
             let fetched = self.fetch(&qname, qtype, depth, ctx).await?;
             let answer = self
@@ -178,6 +198,9 @@ impl Resolver {
                 security = %answer.security, "resolved"
             );
             self.cache.insert(&qname, qtype, answer.clone());
+            if validate && self.config.aggressive_nsec {
+                self.nsec_cache.insert(&answer);
+            }
             Ok(answer)
         })
     }

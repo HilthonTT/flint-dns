@@ -45,6 +45,8 @@ pub struct RecursionSection {
     pub query_timeout_ms: u64,
     pub ipv6: bool,
     pub max_queries_per_request: u32,
+    /// Answer from cached, validated NSEC records (RFC 8198).
+    pub aggressive_nsec: bool,
 }
 
 #[derive(Debug, Deserialize)]
@@ -159,6 +161,7 @@ impl Default for RecursionSection {
             query_timeout_ms: defaults.query_timeout.as_millis() as u64,
             ipv6: defaults.ipv6,
             max_queries_per_request: defaults.max_queries_per_request,
+            aggressive_nsec: defaults.aggressive_nsec,
         }
     }
 }
@@ -326,6 +329,7 @@ impl Config {
             ipv6: self.recursion.ipv6,
             upstream_port: 53,
             max_queries_per_request: self.recursion.max_queries_per_request,
+            aggressive_nsec: self.recursion.aggressive_nsec,
             cache: CacheConfig {
                 max_entries: self.cache.max_entries,
                 max_ttl: self.cache.max_ttl_secs,

@@ -4,6 +4,7 @@
 //! configured forwarders), caches answers, and validates them against the
 //! DNSSEC chain of trust anchored at the root.
 
+mod aggressive;
 pub mod cache;
 pub mod client;
 mod recursor;

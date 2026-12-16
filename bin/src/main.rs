@@ -171,7 +171,7 @@ async fn reload_on_sighup(manager: Arc<ZoneManager>, handler: Arc<Handler>) {
         match manager.reload() {
             Ok(count) => {
                 if let Some(resolver) = handler.resolver() {
-                    resolver.cache().clear();
+                    resolver.clear_cache();
                 }
                 tracing::info!(zones = count, "reloaded zones");
             }

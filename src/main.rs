@@ -15,8 +15,8 @@ mod record;
 mod result_code;
 
 fn main() -> Result<()> {
-    // Perform an A query for google.com
-    let qname = "google.com";
+    // Perform an A query for www.yahoo.com
+    let qname = "www.yahoo.com";
     let qtype = QueryType::A;
 
     // Using googles public DNS server

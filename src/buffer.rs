@@ -21,6 +21,7 @@ impl BytePacketBuffer {
     }
 
     /// Step the buffer position forward a specific number of steps
+    #[allow(dead_code)]
     pub fn step(&mut self, steps: usize) -> Result<()> {
         self.pos += steps;
         Ok(())
@@ -203,7 +204,10 @@ impl BytePacketBuffer {
     }
 
     pub fn write_qname(&mut self, qname: &str) -> Result<()> {
-        for label in qname.split('.') {
+        // Skip empty labels so that the root name ("") and fully qualified
+        // names with a trailing dot ("google.com.") don't emit a stray
+        // zero-length label before the terminator.
+        for label in qname.split('.').filter(|l| !l.is_empty()) {
             let len = label.len();
             if len > 0x3f {
                 return Err("Single label exceeds 63 characters of length".into());
@@ -216,6 +220,23 @@ impl BytePacketBuffer {
         }
 
         self.write(0)?;
+
+        Ok(())
+    }
+
+    pub fn set(&mut self, pos: usize, val: u8) -> Result<()> {
+        if pos >= 512 {
+            return Err("End of buffer".into());
+        }
+
+        self.buf[pos] = val;
+
+        Ok(())
+    }
+
+    pub fn set_u16(&mut self, pos: usize, val: u16) -> Result<()> {
+        self.set(pos, (val >> 8) as u8)?;
+        self.set(pos + 1, (val & 0xFF) as u8)?;
 
         Ok(())
     }
@@ -264,5 +285,30 @@ mod tests {
         let mut buffer = BytePacketBuffer::new();
         assert_eq!(buffer.get_range(508, 4).unwrap().len(), 4);
         assert!(buffer.get_range(508, 5).is_err());
+    }
+
+    #[test]
+    fn set_rejects_out_of_bounds_position() {
+        let mut buffer = BytePacketBuffer::new();
+        assert!(buffer.set(511, 1).is_ok());
+        assert!(buffer.set(512, 1).is_err());
+        assert!(buffer.set_u16(511, 1).is_err());
+    }
+
+    #[test]
+    fn write_qname_handles_root_and_trailing_dot() {
+        let mut buffer = BytePacketBuffer::new();
+        buffer.write_qname("").unwrap();
+        assert_eq!(buffer.pos(), 1);
+        assert_eq!(buffer.buf[0], 0);
+
+        let mut buffer = BytePacketBuffer::new();
+        buffer.write_qname("google.com.").unwrap();
+        assert_eq!(&buffer.buf[..buffer.pos()], b"\x06google\x03com\x00");
+
+        buffer.seek(0).unwrap();
+        let mut name = String::new();
+        buffer.read_qname(&mut name).unwrap();
+        assert_eq!(name, "google.com");
     }
 }

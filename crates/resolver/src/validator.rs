@@ -35,6 +35,21 @@ fn rrsets(records: &[Record]) -> Vec<(String, RecordType)> {
     out
 }
 
+/// True when `cname` (a single CNAME) is exactly what a DNAME in
+/// `records` synthesizes for its owner (RFC 6672 section 5.3.1).
+fn synthesized_from_dname(records: &[Record], cname: &[Record]) -> bool {
+    let [rec] = cname else {
+        return false;
+    };
+    let RData::CNAME(target) = &rec.rdata else {
+        return false;
+    };
+    records.iter().any(|d| match &d.rdata {
+        RData::DNAME(dt) => name::dname_substitute(&rec.name, &d.name, dt).as_ref() == Some(target),
+        _ => false,
+    })
+}
+
 fn rrset_of(records: &[Record], owner: &str, rtype: RecordType) -> Vec<Record> {
     records
         .iter()
@@ -64,10 +79,25 @@ impl Resolver {
                 .into_iter()
                 .cloned()
                 .collect();
-            security = security.and(
-                self.validate_rrset(&rrset, &sigs, zone_hint, depth, ctx)
-                    .await,
-            );
+            if rtype == RecordType::CNAME
+                && sigs.is_empty()
+                && synthesized_from_dname(answers, &rrset)
+            {
+                // Vouched for by the DNAME, which is validated on its own.
+                continue;
+            }
+            let (rrset_security, wildcard_labels) = self
+                .validate_rrset(&rrset, &sigs, zone_hint, depth, ctx)
+                .await;
+            let mut rrset_security = rrset_security;
+            if rrset_security == Security::Secure
+                && let Some(labels) = wildcard_labels
+            {
+                rrset_security = self
+                    .validate_wildcard_proof(&owner, labels, authorities, zone_hint, depth, ctx)
+                    .await;
+            }
+            security = security.and(rrset_security);
             if security == Security::Bogus {
                 tracing::info!(owner = %name::fqdn(&owner), %rtype, "DNSSEC validation failed");
                 return security;
@@ -90,6 +120,43 @@ impl Resolver {
         security
     }
 
+    /// A secure wildcard expansion needs authentic proof that the queried
+    /// name itself doesn't exist (RFC 4035 section 5.3.4).
+    async fn validate_wildcard_proof(
+        &self,
+        owner: &str,
+        labels: u8,
+        authorities: &[Record],
+        zone_hint: Option<&str>,
+        depth: u32,
+        ctx: &mut Ctx,
+    ) -> Security {
+        if !denial::wildcard_answer_proven(authorities, owner, labels) {
+            tracing::debug!(owner = %name::fqdn(owner), "wildcard answer without a no-closer-match proof");
+            return Security::Bogus;
+        }
+        let mut security = Security::Secure;
+        for (proof_owner, rtype) in rrsets(authorities) {
+            let rrset = rrset_of(authorities, &proof_owner, rtype);
+            let sigs: Vec<Rrsig> = verify::signatures_for(authorities, &proof_owner, rtype)
+                .into_iter()
+                .cloned()
+                .collect();
+            security = security.and(
+                self.validate_rrset(&rrset, &sigs, zone_hint, depth, ctx)
+                    .await
+                    .0,
+            );
+        }
+        if security == Security::Secure {
+            Security::Secure
+        } else {
+            Security::Bogus
+        }
+    }
+
+    /// Validates one RRset. The second value is the RRSIG labels count when
+    /// the RRset was expanded from a wildcard (fewer labels than the owner).
     async fn validate_rrset(
         &self,
         rrset: &[Record],
@@ -97,7 +164,7 @@ impl Resolver {
         zone_hint: Option<&str>,
         depth: u32,
         ctx: &mut Ctx,
-    ) -> Security {
+    ) -> (Security, Option<u8>) {
         let owner = &rrset[0].name;
         let rtype = rrset[0].rtype();
         let supported: Vec<&Rrsig> = sigs
@@ -115,7 +182,7 @@ impl Resolver {
                 owner.clone()
             };
             let zone = self.zone_of(&lookup, zone_hint, depth, ctx).await;
-            return match self.zone_trust(&zone, depth, ctx).await {
+            let security = match self.zone_trust(&zone, depth, ctx).await {
                 ZoneTrust::Insecure => Security::Insecure,
                 ZoneTrust::Secure(_) if sigs.is_empty() => {
                     tracing::debug!(owner = %name::fqdn(owner), %rtype, "missing RRSIG in signed zone");
@@ -126,6 +193,7 @@ impl Resolver {
                 // only unsupported algorithms as Insecure, per RFC 4035 5.2).
                 ZoneTrust::Secure(_) | ZoneTrust::Bogus => Security::Bogus,
             };
+            return (security, None);
         }
 
         let now = now();
@@ -134,14 +202,20 @@ impl Resolver {
                 continue;
             }
             match self.zone_trust(&sig.signer_name, depth, ctx).await {
-                ZoneTrust::Insecure => return Security::Insecure,
+                ZoneTrust::Insecure => return (Security::Insecure, None),
                 ZoneTrust::Bogus => continue,
                 ZoneTrust::Secure(keys) => {
                     for key in keys.iter().filter(|k| {
                         k.algorithm == sig.algorithm && crypto::key_tag(k) == sig.key_tag
                     }) {
                         match verify::verify_rrset(rrset, sig, key, now) {
-                            Ok(()) => return Security::Secure,
+                            Ok(()) => {
+                                // RRSIG labels exclude a leading "*"; fewer
+                                // labels than that means an expansion.
+                                let own = name::split(owner).iter().filter(|l| **l != "*").count();
+                                let wildcard = (sig.labels as usize) < own;
+                                return (Security::Secure, wildcard.then_some(sig.labels));
+                            }
                             Err(e) => {
                                 tracing::debug!(owner = %name::fqdn(owner), %rtype, error = %e, "RRSIG rejected")
                             }
@@ -150,7 +224,7 @@ impl Resolver {
                 }
             }
         }
-        Security::Bogus
+        (Security::Bogus, None)
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -196,7 +270,8 @@ impl Resolver {
                 .collect();
             security = security.and(
                 self.validate_rrset(&rrset, &sigs, Some(&zone), depth, ctx)
-                    .await,
+                    .await
+                    .0,
             );
         }
         if security != Security::Secure {
@@ -209,6 +284,8 @@ impl Resolver {
         } else {
             denial::nsec_nodata(authorities, qname, qtype)
                 || denial::nsec3_nodata(authorities, qname, qtype)
+                || denial::nsec_wildcard_nodata(authorities, qname, qtype)
+                || denial::nsec3_wildcard_nodata(authorities, qname, qtype, &zone)
                 || (qtype == RecordType::DS && denial::proves_no_ds(authorities, qname, &zone))
         };
         if proven {

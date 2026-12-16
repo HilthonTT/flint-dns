@@ -117,6 +117,8 @@ impl Rcode {
     pub const NXDOMAIN: Rcode = Rcode(3);
     pub const NOTIMP: Rcode = Rcode(4);
     pub const REFUSED: Rcode = Rcode(5);
+    /// A DNAME substitution would produce a name that is too long.
+    pub const YXDOMAIN: Rcode = Rcode(6);
     /// Not authoritative for the zone (RFC 2136); also used for NOTIFY and
     /// transfers of zones we don't serve.
     pub const NOTAUTH: Rcode = Rcode(9);
@@ -132,6 +134,7 @@ impl fmt::Display for Rcode {
             3 => "NXDOMAIN",
             4 => "NOTIMP",
             5 => "REFUSED",
+            6 => "YXDOMAIN",
             9 => "NOTAUTH",
             16 => "BADVERS",
             n => return write!(f, "RCODE{n}"),

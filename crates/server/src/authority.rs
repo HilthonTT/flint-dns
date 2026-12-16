@@ -309,6 +309,33 @@ impl Zone {
         dnssec: bool,
         ans: &mut AuthAnswer,
     ) -> Step {
+        // A DNAME redirects everything below its owner (RFC 6672).
+        for anc in name::ancestors(qname).into_iter().skip(1) {
+            if !name::is_subdomain(&anc, &self.origin) {
+                break;
+            }
+            let dname = self.rrset(&anc, RecordType::DNAME);
+            let Some(RData::DNAME(target)) = dname.first().map(|r| &r.rdata) else {
+                continue;
+            };
+            ans.answers
+                .extend(self.signed_rrset(&anc, RecordType::DNAME, dnssec));
+            let Some(new) = name::dname_substitute(qname, &anc, target) else {
+                ans.rcode = Rcode::YXDOMAIN;
+                return Step::Done;
+            };
+            // The synthesized CNAME is unsigned; validators check the DNAME.
+            ans.answers.push(Record::new(
+                qname.to_string(),
+                dname[0].ttl,
+                RData::CNAME(new.clone()),
+            ));
+            return if qtype == RecordType::CNAME {
+                Step::Done
+            } else {
+                Step::Follow(new)
+            };
+        }
         if let Some(node) = self.nodes.get(qname) {
             return self.answer_from_node(qname, qname, node, qtype, dnssec, ans);
         }
@@ -740,6 +767,30 @@ ns.sub  A   192.0.2.5
             .is_err(),
             "CNAME and other data"
         );
+    }
+
+    #[test]
+    fn dname_redirects_the_subtree() {
+        let z = Zone::new(
+            "example.test",
+            zonefile::parse(
+                "$TTL 300\n@ SOA ns h 1 2 3 4 60\n@ NS ns\nns A 192.0.2.1\nold DNAME new\nwww.new A 192.0.2.7\n",
+                "example.test",
+                "t",
+            )
+            .unwrap(),
+        )
+        .unwrap();
+        let ans = z.lookup("www.old.example.test", RecordType::A, false);
+        let types: Vec<RecordType> = ans.answers.iter().map(|r| r.rtype()).collect();
+        assert_eq!(types, [RecordType::DNAME, RecordType::CNAME, RecordType::A]);
+        assert_eq!(
+            ans.answers[1].rdata,
+            RData::CNAME("www.new.example.test".into())
+        );
+        // The DNAME owner itself is not redirected.
+        let own = z.lookup("old.example.test", RecordType::DNAME, false);
+        assert_eq!(own.answers.len(), 1);
     }
 
     #[test]

@@ -425,6 +425,24 @@ impl Resolver {
         let mut current = qname.to_string();
         let mut seen = vec![current.clone()];
         for _ in 0..MAX_CNAME_CHAIN {
+            // A DNAME at an ancestor of the current name (with its
+            // signatures) is what vouches for a synthesized CNAME.
+            let dname = msg.answers.iter().find(|r| {
+                r.rtype() == RecordType::DNAME
+                    && r.name != current
+                    && name::is_subdomain(&current, &r.name)
+            });
+            if let Some(d) = dname {
+                for r in msg.answers.iter().filter(|r| {
+                    r.name == d.name
+                        && (r.rtype() == RecordType::DNAME
+                            || matches!(&r.rdata, RData::RRSIG(s) if s.type_covered == RecordType::DNAME))
+                }) {
+                    if !answers.contains(r) {
+                        answers.push(r.clone());
+                    }
+                }
+            }
             let here: Vec<&Record> = msg.answers.iter().filter(|r| r.name == current).collect();
             answers.extend(here.iter().filter(|r| relevant(r)).map(|r| (*r).clone()));
             let has_data = here.iter().any(|r| {
@@ -433,10 +451,23 @@ impl Resolver {
             if has_data || qtype == RecordType::CNAME {
                 break;
             }
-            let target = here.iter().find_map(|r| match &r.rdata {
+            let mut target = here.iter().find_map(|r| match &r.rdata {
                 RData::CNAME(t) => Some(t.clone()),
                 _ => None,
             });
+            if target.is_none()
+                && let Some(d) = dname
+                && let RData::DNAME(dt) = &d.rdata
+                && let Some(new) = name::dname_substitute(&current, &d.name, dt)
+            {
+                // The server sent the DNAME without synthesizing the CNAME.
+                answers.push(Record::new(
+                    current.clone(),
+                    d.ttl,
+                    RData::CNAME(new.clone()),
+                ));
+                target = Some(new);
+            }
             match target {
                 Some(t) if seen.contains(&t) => {
                     return Err(Error::Resolve("CNAME loop".into()));
@@ -471,7 +502,19 @@ impl Resolver {
                 .cloned()
                 .collect()
         } else {
-            Vec::new()
+            // Positive answers keep NSEC/NSEC3 proofs: a wildcard expansion
+            // must come with proof that no closer name exists.
+            msg.authorities
+                .iter()
+                .filter(|r| match &r.rdata {
+                    RData::NSEC { .. } | RData::NSEC3(_) => true,
+                    RData::RRSIG(s) => {
+                        matches!(s.type_covered, RecordType::NSEC | RecordType::NSEC3)
+                    }
+                    _ => false,
+                })
+                .cloned()
+                .collect()
         };
 
         let mut security = if validate {

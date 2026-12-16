@@ -180,6 +180,52 @@ pub fn nsec3_nxdomain(records: &[Record], qname: &str, zone: &str) -> bool {
     nsec3s(records).any(|(r, n)| nsec3_covers(r, n, &wildcard))
 }
 
+/// Proof that a wildcard-expanded answer was legitimate (RFC 4035 section
+/// 5.3.4, RFC 5155 section 8.8): `owner` doesn't exist, so the wildcard at
+/// its closest encloser applied. `sig_labels` is the RRSIG labels field,
+/// i.e. the label count of that closest encloser.
+pub fn wildcard_answer_proven(records: &[Record], owner: &str, sig_labels: u8) -> bool {
+    let labels = sig_labels as usize;
+    if labels >= name::label_count(owner) {
+        return false;
+    }
+    let next_closer = name::suffix(owner, labels + 1);
+    nsecs(records).any(|(o, n, _)| nsec_covers(o, n, owner))
+        || nsec3s(records).any(|(rec, n)| nsec3_covers(rec, n, &next_closer))
+}
+
+/// NSEC proof of a NODATA answer synthesized from a wildcard: `qname`
+/// doesn't exist, and the wildcard at its closest encloser lacks `qtype`.
+pub fn nsec_wildcard_nodata(records: &[Record], qname: &str, qtype: RecordType) -> bool {
+    let Some((owner, next, _)) = nsecs(records).find(|(o, n, _)| nsec_covers(o, n, qname)) else {
+        return false;
+    };
+    let ce_a = common_ancestor(qname, owner);
+    let ce_b = common_ancestor(qname, next);
+    let closest_encloser = if name::label_count(&ce_a) >= name::label_count(&ce_b) {
+        ce_a
+    } else {
+        ce_b
+    };
+    let wildcard = name::join("*", &closest_encloser);
+    nsecs(records).any(|(o, _, types)| o == wildcard && bitmap_denies(types, qtype))
+}
+
+/// NSEC3 version of [`nsec_wildcard_nodata`] (RFC 5155 section 8.7).
+pub fn nsec3_wildcard_nodata(
+    records: &[Record],
+    qname: &str,
+    qtype: RecordType,
+    zone: &str,
+) -> bool {
+    let Some((ce, _)) = closest_encloser(records, qname, zone) else {
+        return false;
+    };
+    let wildcard = name::join("*", &ce);
+    nsec3s(records)
+        .any(|(rec, n)| nsec3_matches(rec, n, &wildcard) && bitmap_denies(&n.types, qtype))
+}
+
 /// Proof that the delegation `child` has no DS records, making the child
 /// zone provably insecure. Accepts NSEC/NSEC3 exact matches and NSEC3
 /// opt-out spans (RFC 5155 section 6).
@@ -271,5 +317,41 @@ mod tests {
         assert!(nsec_nxdomain(&proof, "b.example"));
         // Without the wildcard denial the proof is incomplete.
         assert!(!nsec_nxdomain(&proof[..1], "b.example"));
+    }
+
+    fn nsec(owner: &str, next: &str, types: &[RecordType]) -> Record {
+        Record::new(
+            owner,
+            60,
+            RData::NSEC {
+                next: next.into(),
+                types: types.to_vec(),
+            },
+        )
+    }
+
+    #[test]
+    fn wildcard_answers_need_a_no_closer_match_proof() {
+        // Zone: example. *.example. www.example.
+        let chain = vec![
+            nsec("example", "*.example", &[RecordType::SOA, RecordType::NS]),
+            nsec("*.example", "www.example", &[RecordType::A]),
+            nsec("www.example", "example", &[RecordType::A]),
+        ];
+        // foo.example was expanded from *.example (RRSIG labels = 1).
+        assert!(wildcard_answer_proven(&chain, "foo.example", 1));
+        // Without the covering NSEC there's no proof...
+        assert!(!wildcard_answer_proven(&chain[2..], "foo.example", 1));
+        // ...and a name that exists can't be a wildcard expansion.
+        assert!(!wildcard_answer_proven(&chain, "www.example", 1));
+        // Labels must be fewer than the owner's.
+        assert!(!wildcard_answer_proven(&chain, "foo.example", 2));
+
+        assert!(nsec_wildcard_nodata(
+            &chain,
+            "foo.example",
+            RecordType::AAAA
+        ));
+        assert!(!nsec_wildcard_nodata(&chain, "foo.example", RecordType::A));
     }
 }

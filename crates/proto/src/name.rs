@@ -175,6 +175,20 @@ pub fn join(label: &str, name: &str) -> String {
     }
 }
 
+/// DNAME substitution (RFC 6672 section 2.2): replaces the `owner` suffix of
+/// `name` with `target`. `None` if `name` isn't strictly below `owner` or
+/// the result would be too long.
+pub fn dname_substitute(name: &str, owner: &str, target: &str) -> Option<String> {
+    if name == owner || !is_subdomain(name, owner) {
+        return None;
+    }
+    let labels = split(name);
+    let prefix = labels[..labels.len() - label_count(owner)].join(".");
+    let out = join(&prefix, target);
+    to_wire(&out).ok().filter(|w| w.len() <= 255)?;
+    Some(out)
+}
+
 /// Fully-qualified display form (with trailing dot).
 pub fn fqdn(name: &str) -> String {
     format!("{name}.")

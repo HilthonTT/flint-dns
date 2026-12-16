@@ -8,7 +8,9 @@
 //!    ├─ insecure.test.  127.0.0.5  unsigned, provably insecure delegation
 //!    ├─ broken.test.    127.0.0.6  signed, but DS in parent doesn't match
 //!    ├─ evil.test.      127.0.0.7  malicious server attempting cache poisoning
-//!    └─ stripped.test.  127.0.0.8  has a DS, but its server strips all signatures
+//!    ├─ stripped.test.  127.0.0.8  has a DS, but its server strips all signatures
+//!    └─ proofless.test. 127.0.0.9  signed, but a proxy strips wildcard proofs
+//!                                  (real server on 127.0.0.10)
 //! ```
 #![cfg(target_os = "linux")]
 
@@ -167,6 +169,42 @@ async fn serve_attacker(addr: SocketAddr) {
     });
 }
 
+/// Forwards queries to `upstream` but removes NSEC/NSEC3 records from
+/// positive answers, i.e. the proof that a wildcard expansion was allowed.
+/// Signatures on the answer itself stay intact.
+async fn serve_proof_stripper(addr: SocketAddr, upstream: SocketAddr) {
+    let socket = UdpSocket::bind(addr).await.unwrap();
+    tokio::spawn(async move {
+        let mut buf = vec![0u8; 4096];
+        loop {
+            let Ok((len, peer)) = socket.recv_from(&mut buf).await else {
+                continue;
+            };
+            let Ok(query) = Message::from_bytes(&buf[..len]) else {
+                continue;
+            };
+            let Ok(mut resp) =
+                oakdns_resolver::client::udp_exchange(upstream, &query, Duration::from_secs(1))
+                    .await
+            else {
+                continue;
+            };
+            if !resp.answers.is_empty() {
+                resp.authorities.retain(|r| match &r.rdata {
+                    RData::NSEC { .. } | RData::NSEC3(_) => false,
+                    RData::RRSIG(s) => {
+                        !matches!(s.type_covered, RecordType::NSEC | RecordType::NSEC3)
+                    }
+                    _ => true,
+                });
+            }
+            let _ = socket
+                .send_to(&resp.to_bytes(MAX_MESSAGE_LEN).unwrap(), peer)
+                .await;
+        }
+    });
+}
+
 struct World {
     resolver: Arc<Resolver>,
     recursive: SocketAddr,
@@ -177,6 +215,7 @@ async fn build_world() -> World {
     let root_keys = Keys::new();
     let test_keys = Keys::new();
     let example_keys = Keys::new();
+    let proofless_keys = Keys::new();
     let broken_keys = Keys::new();
     let unrelated = Keys::new();
     let stripped_keys = Keys::new();
@@ -217,11 +256,16 @@ async fn build_world() -> World {
              ns.evil A 127.0.0.7\n\
              stripped NS ns.stripped\n\
              ns.stripped A 127.0.0.8\n\
+             *.w A 192.0.2.60\n\
+             proofless NS ns.proofless\n\
+             ns.proofless A 127.0.0.9\n\
+             {}\n\
              {}\n",
             example_keys.ds_line("example.test"),
             // The parent vouches for a key the child doesn't use.
             unrelated.ds_line("broken.test"),
             stripped_keys.ds_line("stripped.test"),
+            proofless_keys.ds_line("proofless.test"),
         ),
         &test_keys,
     );
@@ -238,6 +282,9 @@ async fn build_world() -> World {
              www A 192.0.2.10\n\
              alias CNAME www\n\
              ext CNAME www.insecure.test.\n\
+             *.wild A 192.0.2.50\n\
+             legacy DNAME example.test.\n\
+             moved DNAME insecure.test.\n\
              big TXT {big_txt}\n"
         ),
         Some(&example_keys),
@@ -272,6 +319,13 @@ async fn build_world() -> World {
     serve("127.0.0.6", port, vec![broken]).await;
     serve_attacker(SocketAddr::new("127.0.0.7".parse().unwrap(), port)).await;
     serve("127.0.0.8", port, vec![stripped]).await;
+    let proofless = zone(
+        "proofless.test",
+        "@ SOA ns hostmaster 1 1800 900 604800 300\n@ NS ns\nns A 127.0.0.9\nwww A 192.0.2.70\n*.wild A 192.0.2.71\n",
+        Some(&proofless_keys),
+    );
+    let real = serve("127.0.0.10", port, vec![proofless]).await;
+    serve_proof_stripper(SocketAddr::new("127.0.0.9".parse().unwrap(), port), real).await;
 
     let resolver = Arc::new(
         Resolver::new(ResolverConfig {
@@ -400,6 +454,70 @@ async fn resolves_and_validates_a_private_hierarchy() {
         vec!["192.0.2.10".parse::<IpAddr>().unwrap()]
     );
 
+    // Wildcard expansions are secure only with a no-closer-match proof
+    // (NSEC in example.test, NSEC3 in test.).
+    for (qname, addr) in [
+        ("foo.wild.example.test", "192.0.2.50"),
+        ("foo.w.test", "192.0.2.60"),
+    ] {
+        let wild = r.resolve(qname, RecordType::A).await.unwrap();
+        assert_eq!(
+            (wild.rcode, wild.security),
+            (Rcode::NOERROR, Security::Secure),
+            "{qname}"
+        );
+        assert_eq!(
+            addresses(&wild.answers),
+            vec![addr.parse::<IpAddr>().unwrap()]
+        );
+        let wild_nodata = r.resolve(qname, RecordType::AAAA).await.unwrap();
+        assert_eq!(
+            (
+                wild_nodata.rcode,
+                wild_nodata.security,
+                wild_nodata.answers.len()
+            ),
+            (Rcode::NOERROR, Security::Secure, 0),
+            "{qname} AAAA"
+        );
+    }
+    let literal = r
+        .resolve("*.wild.example.test", RecordType::A)
+        .await
+        .unwrap();
+    assert_eq!(
+        literal.security,
+        Security::Secure,
+        "the wildcard owner itself"
+    );
+
+    // DNAME: the signed DNAME vouches for the unsigned synthesized CNAME.
+    let dname = r
+        .resolve("www.legacy.example.test", RecordType::A)
+        .await
+        .unwrap();
+    assert_eq!(
+        (dname.rcode, dname.security),
+        (Rcode::NOERROR, Security::Secure)
+    );
+    assert_eq!(
+        addresses(&dname.answers),
+        vec!["192.0.2.10".parse::<IpAddr>().unwrap()]
+    );
+    let moved = r
+        .resolve("www.moved.example.test", RecordType::A)
+        .await
+        .unwrap();
+    assert_eq!(
+        moved.security,
+        Security::Insecure,
+        "DNAME into an insecure zone"
+    );
+    assert_eq!(
+        addresses(&moved.answers),
+        vec!["192.0.2.20".parse::<IpAddr>().unwrap()]
+    );
+
     let insecure = r.resolve("www.insecure.test", RecordType::A).await.unwrap();
     assert_eq!(insecure.security, Security::Insecure);
     assert_eq!(
@@ -428,6 +546,23 @@ async fn resolves_and_validates_a_private_hierarchy() {
     // Signature stripping (downgrade) is detected because the parent has a DS.
     let stripped = r.resolve("www.stripped.test", RecordType::A).await.unwrap();
     assert_eq!(stripped.security, Security::Bogus);
+
+    // A correctly signed wildcard expansion without its proof could be
+    // replayed for names that do exist, so it is bogus.
+    let www = r
+        .resolve("www.proofless.test", RecordType::A)
+        .await
+        .unwrap();
+    assert_eq!(
+        www.security,
+        Security::Secure,
+        "ordinary answers pass the proxy"
+    );
+    let wild = r
+        .resolve("foo.wild.proofless.test", RecordType::A)
+        .await
+        .unwrap();
+    assert_eq!(wild.security, Security::Bogus);
 }
 
 #[tokio::test(flavor = "multi_thread")]

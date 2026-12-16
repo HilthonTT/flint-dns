@@ -51,10 +51,20 @@ impl DnsPacket {
     }
 
     pub fn write(&mut self, buffer: &mut BytePacketBuffer) -> Result<()> {
+        // Records of unknown types can't be serialized (DnsRecord::write skips
+        // them), so leave them out of the header counts as well. Otherwise the
+        // counts would promise more records than the packet contains, and
+        // clients would reject it as malformed.
+        let writable = |recs: &Vec<DnsRecord>| {
+            recs.iter()
+                .filter(|r| !matches!(r, DnsRecord::UNKNOWN { .. }))
+                .count() as u16
+        };
+
         self.header.questions = self.questions.len() as u16;
-        self.header.answers = self.answers.len() as u16;
-        self.header.authoritative_entries = self.authorities.len() as u16;
-        self.header.resource_entries = self.resources.len() as u16;
+        self.header.answers = writable(&self.answers);
+        self.header.authoritative_entries = writable(&self.authorities);
+        self.header.resource_entries = writable(&self.resources);
 
         self.header.write(buffer)?;
 

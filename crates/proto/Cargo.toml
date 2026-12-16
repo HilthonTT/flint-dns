@@ -1,0 +1,24 @@
+[package]
+name = "oakdns-proto"
+description = "DNS wire protocol and DNSSEC primitives for the oakdns DNS server"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+authors.workspace = true
+readme = "../../README.md"
+keywords = ["dns", "dnssec"]
+categories = ["network-programming"]
+
+[dependencies]
+data-encoding.workspace = true
+ring.workspace = true
+thiserror.workspace = true
+
+[dev-dependencies]
+ring.workspace = true
+
+[lints]
+workspace = true

@@ -1,9 +1,41 @@
-[package]
-name = "federation"
-version = "0.1.0"
-edition = "2024"
-description = "A DNS server in Rust"
-license = "MIT"
-readme = "README.md"
+[workspace]
+resolver = "3"
+members = ["crates/*"]
+default-members = ["crates/*"]
 
-[dependencies]
+[workspace.package]
+version = "0.2.0"
+edition = "2024"
+rust-version = "1.88"
+license = "MIT"
+repository = "https://github.com/HilthonTT/federation"
+homepage = "https://github.com/HilthonTT/federation"
+authors = ["HilthonTT"]
+
+[workspace.dependencies]
+oakdns-proto = { path = "crates/proto", version = "0.2.0" }
+oakdns-resolver = { path = "crates/resolver", version = "0.2.0" }
+oakdns-server = { path = "crates/server", version = "0.2.0" }
+
+clap = { version = "4.6.10", features = ["derive", "env"] }
+data-encoding = "2.11.1"
+rand = "0.9"
+ring = "0.17"
+serde = { version = "1", features = ["derive"] }
+thiserror = "2.0.21"
+tokio = { version = "1", features = ["rt-multi-thread", "net", "time", "macros", "sync", "signal", "io-util"] }
+toml = "1.2.3"
+tracing = "0.1.45"
+tracing-subscriber = { version = "0.3.24", features = ["env-filter"] }
+tempfile = "3.27.0"
+
+[workspace.lints.rust]
+unsafe_code = "forbid"
+
+[workspace.lints.clippy]
+dbg_macro = "warn"
+todo = "warn"
+
+[profile.release]
+lto = "thin"
+codegen-units = 1

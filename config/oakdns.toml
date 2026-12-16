@@ -35,6 +35,9 @@ allow = ["127.0.0.0/8", "::1/128", "10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/1
 # forwarders = ["1.1.1.1", "9.9.9.9:53"]
 forwarders = []
 dnssec_validation = true
+# Answer NXDOMAIN/NODATA from validated NSEC/NSEC3 records already in the
+# cache (RFC 8198), saving upstream queries. Needs dnssec_validation.
+aggressive_nsec = true
 query_timeout_ms = 1500
 # Contact name servers over IPv6 as well (needs working IPv6).
 ipv6 = false

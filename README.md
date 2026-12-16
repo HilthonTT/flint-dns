@@ -17,13 +17,15 @@
 ## Features
 
 - **Recursive resolution** from the root servers, or via upstream forwarders, with CNAME chasing and per-request query budgets.
-- **DNSSEC validation** (RFC 4033–4035, 5155): a chain of trust anchored at the built-in IANA root keys (KSK-2017 and KSK-2024). Supports RSA/SHA-1/256/512, ECDSA P-256/P-384 and Ed25519, and verifies authenticated denial of existence with both NSEC and NSEC3, including opt-out. Bogus answers become `SERVFAIL`. Validated answers get the `AD` flag. Clients can opt out with `CD`.
+- **DNSSEC validation** (RFC 4033–4035, 5155): a chain of trust anchored at the built-in IANA root keys (KSK-2017 and KSK-2024). Supports RSA/SHA-1/256/512, ECDSA P-256/P-384 and Ed25519, and verifies authenticated denial of existence with both NSEC and NSEC3, including opt-out. Also checks the "no closer match" proof behind wildcard answers and CNAMEs synthesized from DNAME (RFC 6672). Bogus answers become `SERVFAIL`. Validated answers get the `AD` flag. Clients can opt out with `CD`.
 - **Cache poisoning defenses** besides DNSSEC: random query IDs and source ports, connected sockets, reply/question matching, bailiwick scrubbing of every upstream response, downgrade-resistant proofs of insecure delegations, and glue that is never served as an answer.
-- **Authoritative zones** from standard zone files: referrals with glue, wildcards, CNAME chains, empty non-terminals, negative answers with SOA, and DNSSEC records for pre-signed zones.
-- **Zone signing** built in: `oakdns sign-zone` creates ECDSA P-256 keys, NSEC chains and signatures, and prints the DS record for your registrar.
-- **Caching** with TTL decay, negative caching (RFC 2308), bounded size, and short lifetimes for bogus data.
-- **UDP and TCP** on every listen address, EDNS(0), truncation with TCP fallback, and bounded concurrency so overload drops work instead of exhausting memory.
-- **Operations**: TOML configuration, `--check`, recursion ACLs, zone reload on `SIGHUP`, graceful shutdown, structured logs, Docker image and a hardened systemd unit.
+- **Authoritative zones** from standard zone files: referrals with glue, wildcards, CNAME and DNAME, empty non-terminals, negative answers with SOA, and DNSSEC records for signed zones.
+- **Primary and secondary** roles: AXFR and IXFR out (RFC 5936, 1995), per-zone transfer ACLs, NOTIFY sent and received (RFC 1996), and secondaries that follow the SOA refresh/retry/expire timers and survive restarts from a local copy.
+- **Zone signing**: online signing that re-signs zones before their signatures expire, or offline with `oakdns sign-zone`. ECDSA P-256 keys, NSEC or NSEC3 (with opt-out) denial, and the DS record for your registrar.
+- **Caching** with TTL decay, negative caching (RFC 2308), aggressive use of validated NSEC/NSEC3 records (RFC 8198), bounded size, short lifetimes for bogus data, and **query coalescing** so a burst of identical questions costs one upstream resolution.
+- **Transports**: UDP and TCP on every listen address, plus **DNS-over-TLS** (RFC 7858), **DNS-over-HTTPS** (RFC 8484, HTTP/2 and HTTP/1.1) and **DNS-over-QUIC** (RFC 9250). EDNS(0), truncation with TCP fallback, and bounded concurrency so overload drops work instead of exhausting memory.
+- **Abuse resistance**: response rate limiting (RRL) with slip, and per-client query quotas, both by network prefix.
+- **Operations**: Prometheus `/metrics` and `/health`, TOML configuration, `--check`, recursion ACLs, reload of zones and TLS certificates on `SIGHUP`, graceful shutdown, structured logs, Docker image and a hardened systemd unit.
 
 ## Quick start
 
@@ -49,10 +51,12 @@ All settings live in one TOML file. [`config/oakdns.toml`](config/oakdns.toml) d
 
 | Section | Purpose |
 | --- | --- |
-| `[server]` | Listen addresses (UDP+TCP), EDNS buffer size, concurrency and connection limits |
-| `[recursion]` | On/off, client ACL, forwarders, DNSSEC validation, timeouts |
+| `[server]` | Listen addresses (UDP+TCP, DoT, DoH, DoQ, metrics), EDNS buffer size, concurrency and connection limits |
+| `[tls]` | Certificate and key for the encrypted transports |
+| `[recursion]` | On/off, client ACL, forwarders, DNSSEC validation, aggressive NSEC, timeouts |
 | `[cache]` | Size and TTL bounds |
-| `[[zones]]` | Authoritative zones: `origin` and `file` |
+| `[rate_limit]` | Response rate limiting and per-client query quotas |
+| `[[zones]]` | Authoritative zones: primary (`file`, optional `dnssec`) or secondary (`primaries`), transfer ACL and NOTIFY targets |
 
 > **Never open recursion to the internet** (`allow = ["0.0.0.0/0"]`) on a public address. Open resolvers get abused for DDoS amplification, so oakdns warns at startup if you do.
 
@@ -60,16 +64,60 @@ Log verbosity follows `RUST_LOG` (for example `RUST_LOG=debug`). Logs go to stde
 
 ## Hosting your own zones
 
-Write a standard zone file (see [`config/zones/example.internal.zone`](config/zones/example.internal.zone)) and list it under `[[zones]]`. To serve it with DNSSEC:
+Write a standard zone file (see [`config/zones/example.internal.zone`](config/zones/example.internal.zone)) and list it under `[[zones]]`.
 
-```sh
-oakdns sign-zone --origin example.com \
-  --zone zones/example.com.zone \
-  --keys /etc/oakdns/keys \
-  --out zones/example.com.signed.zone
+### DNSSEC
+
+Let oakdns sign the zone itself:
+
+```toml
+[[zones]]
+origin = "example.com"
+file = "zones/example.com.zone"
+dnssec = { keys = "/etc/oakdns/keys", nsec3 = true }
 ```
 
-The first run creates a key-signing key and a zone-signing key. Back them up: they are private. The command prints the DS record to publish at your registrar. Point the zone's `file` at the signed output and send `SIGHUP` (or `systemctl reload oakdns`) to load it. Signatures are valid for 30 days by default (`--validity-days`), so **re-sign on a schedule** well before they expire, for example weekly from cron.
+The first start creates a key-signing key and a zone-signing key (back them up: they are private) and logs the DS record to publish at your registrar. oakdns re-signs the zone when the file changes on `SIGHUP`, and on its own halfway through the signature validity (14 days by default), bumping the serial and notifying secondaries each time.
+
+To sign offline instead, run `oakdns sign-zone` (add `--nsec3` and `--opt-out` for NSEC3) and serve the signed output as a plain zone file. Then you have to re-sign on a schedule yourself.
+
+### Secondaries
+
+```toml
+# on the primary
+[[zones]]
+origin = "example.com"
+file = "zones/example.com.zone"
+allow_transfer = ["192.0.2.53"]
+notify = ["192.0.2.53"]
+
+# on the secondary
+[[zones]]
+origin = "example.com"
+primaries = ["198.51.100.1"]
+file = "/var/lib/oakdns/example.com.zone"   # optional local copy
+```
+
+## Encrypted DNS
+
+Point `[tls]` at a PEM certificate and key, for example from Let's Encrypt, and add listeners:
+
+```toml
+[server]
+dot_listen = ["0.0.0.0:853"]       # DNS-over-TLS
+doh_listen = ["0.0.0.0:443"]       # DNS-over-HTTPS at /dns-query
+doq_listen = ["0.0.0.0:853"]       # DNS-over-QUIC (UDP)
+
+[tls]
+cert_file = "/etc/letsencrypt/live/dns.example.com/fullchain.pem"
+key_file = "/etc/letsencrypt/live/dns.example.com/privkey.pem"
+```
+
+`SIGHUP` reloads renewed certificates without dropping the listeners. Test with `kdig +tls @host`, `kdig +https @host`, `kdig +quic @host` or `curl --doh-url https://host/dns-query`.
+
+## Monitoring
+
+Set `server.metrics_listen = "127.0.0.1:9153"` to expose Prometheus metrics at `/metrics` and a liveness probe at `/health`. They cover queries per transport, responses per rcode, DNSSEC outcomes, cache hits, coalesced and NSEC-synthesized answers, upstream queries, RRL actions, and zone transfers, refreshes and signings. The endpoint has no authentication, so keep it on loopback or a private network.
 
 ## Deployment
 
@@ -82,8 +130,10 @@ The first run creates a key-signing key and a zone-signing key. Back them up: th
 ```text
 bin/              the `oakdns` executable: CLI, config, signals
 crates/proto/     wire format, zone files, DNSSEC primitives and signer
-crates/resolver/  cache, upstream client, iterative recursor, chain-of-trust validator
-crates/server/    authoritative zones, request handler, ACLs, UDP/TCP transports
+crates/resolver/  cache, aggressive NSEC cache, upstream client, iterative recursor,
+                  chain-of-trust validator
+crates/server/    authoritative zones, request handler, ACLs, RRL, transports (UDP, TCP,
+                  DoT, DoH, DoQ), zone transfers, online signing, metrics
 config/           example configuration and zone
 contrib/          systemd unit
 ```
@@ -105,14 +155,14 @@ See [CONTRIBUTING.md](CONTRIBUTING.md) for guidelines.
 
 ## Limitations
 
-oakdns is young. Known gaps, roughly in priority order:
+Known gaps:
 
-- No response rate limiting (RRL) or per-client quotas beyond global concurrency limits.
-- No zone transfers (AXFR/IXFR) and no NOTIFY. Secondaries must get zone files another way.
-- No DNS-over-TLS / DNS-over-HTTPS / DNS-over-QUIC.
-- The signer produces NSEC, not NSEC3, and re-signing isn't automatic.
-- The validator doesn't verify the "no closer match" proof for wildcard-expanded answers, or DNAME-synthesized CNAMEs.
-- No metrics endpoint, aggressive NSEC caching (RFC 8198), or query coalescing.
+- Zone transfers are authorized by source address only. There is no TSIG (RFC 8945), so only allow transfers over networks you trust.
+- IXFR is answered with a full zone (allowed by RFC 1995). oakdns doesn't keep zone history to send differences.
+- No dynamic updates (RFC 2136), DNS cookies (RFC 7873) or catalog zones.
+- The upstream side of the resolver uses plain UDP/TCP. It can't forward over DoT or DoH yet.
+- Online signing uses ECDSA P-256 and doesn't roll keys automatically.
+- TLS uses the `ring` crypto provider, which has no post-quantum key exchange.
 
 ## License
 

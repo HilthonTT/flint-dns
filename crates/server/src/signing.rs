@@ -62,12 +62,20 @@ fn write_private(path: &Path, contents: &str) -> Result<(), String> {
 }
 
 /// Loads (or creates) both keys for a zone.
+/// A new key-signing key logs the DS record to publish in the parent zone.
 pub fn zone_keys(dir: &Path, origin: &str) -> Result<(SigningKey, SigningKey), String> {
-    let (ksk, zsk) = key_paths(dir, origin);
-    Ok((
-        load_or_create_key(&ksk, true)?,
-        load_or_create_key(&zsk, false)?,
-    ))
+    let (ksk_path, zsk_path) = key_paths(dir, origin);
+    let new_ksk = !ksk_path.exists();
+    let ksk = load_or_create_key(&ksk_path, true)?;
+    if new_ksk {
+        let ds = oakdns_proto::Record::new(
+            origin.to_string(),
+            3600,
+            oakdns_proto::RData::DS(ksk.ds(origin)),
+        );
+        tracing::warn!(zone = %oakdns_proto::name::fqdn(origin), ds = %ds, "new key-signing key: publish this DS record in the parent zone");
+    }
+    Ok((ksk, load_or_create_key(&zsk_path, false)?))
 }
 
 fn is_dnssec_meta(t: RecordType) -> bool {

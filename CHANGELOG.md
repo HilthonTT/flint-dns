@@ -6,6 +6,22 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+### Added
+- DNS-over-TLS (RFC 7858), DNS-over-HTTPS (RFC 8484) and DNS-over-QUIC (RFC 9250) listeners, sharing one certificate that `SIGHUP` reloads.
+- Response rate limiting (RRL) with slip, and per-client query quotas (`[rate_limit]`).
+- Zone transfers: AXFR and IXFR (served as a full zone) with per-zone ACLs, and NOTIFY.
+- Secondary zones that follow SOA refresh/retry/expire, accept NOTIFY from their primaries, and keep a local copy.
+- Online DNSSEC signing (`dnssec = { keys = ... }` on a zone), with automatic re-signing before signatures expire.
+- NSEC3 signing, with opt-out (`sign-zone --nsec3 --opt-out`).
+- DNAME support (RFC 6672) in authoritative zones and the resolver.
+- Aggressive use of validated NSEC/NSEC3 records (RFC 8198, `recursion.aggressive_nsec`).
+- Query coalescing: concurrent identical questions share one resolution.
+- Prometheus metrics at `/metrics` and a `/health` probe (`server.metrics_listen`).
+
+### Fixed
+- The validator now checks the "no closer match" proof for wildcard-expanded answers and wildcard NODATA responses, and accepts CNAMEs synthesized from a validated DNAME.
+- Authoritative NODATA answers for DS at an NSEC3 opt-out delegation include the closest-encloser proof.
+
 ## [0.2.0] - 2026-12-16
 
 The project is renamed from *federation* to **oakdns** and rebuilt as a Cargo workspace.

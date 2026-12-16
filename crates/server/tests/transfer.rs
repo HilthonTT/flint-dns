@@ -65,6 +65,7 @@ async fn secondary_follows_primary() {
         origin: "xfer.test".into(),
         source: ZoneSource::Primary {
             file: primary_file.clone(),
+            signing: None,
         },
         allow_transfer: Acl::parse(&["127.0.0.1"]).unwrap(),
         notify: vec![secondary_addr],
@@ -129,7 +130,10 @@ async fn transfers_are_access_controlled() {
     std::fs::write(&file, ZONE_V1).unwrap();
     let configs = vec![ZoneConfig {
         origin: "xfer.test".into(),
-        source: ZoneSource::Primary { file },
+        source: ZoneSource::Primary {
+            file,
+            signing: None,
+        },
         allow_transfer: Acl::parse(&["192.0.2.0/24"]).unwrap(),
         notify: vec![],
     }];
@@ -176,7 +180,10 @@ async fn ixfr_from_current_serial_is_a_single_soa() {
     std::fs::write(&file, ZONE_V2).unwrap();
     let configs = vec![ZoneConfig {
         origin: "xfer.test".into(),
-        source: ZoneSource::Primary { file },
+        source: ZoneSource::Primary {
+            file,
+            signing: None,
+        },
         allow_transfer: Acl::parse(&["127.0.0.0/8"]).unwrap(),
         notify: vec![],
     }];

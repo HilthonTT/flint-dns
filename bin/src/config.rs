@@ -4,8 +4,9 @@ use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
+use oakdns_proto::dnssec::sign::Denial;
 use oakdns_resolver::{CacheConfig, ROOT_HINTS, ResolverConfig};
-use oakdns_server::{Acl, RateLimitConfig, ServerConfig, ZoneConfig, ZoneSource};
+use oakdns_server::{Acl, RateLimitConfig, ServerConfig, SigningConfig, ZoneConfig, ZoneSource};
 use serde::Deserialize;
 
 #[derive(Debug, Deserialize)]
@@ -95,6 +96,30 @@ pub struct ZoneSection {
     /// Servers to NOTIFY when the zone changes.
     #[serde(default)]
     pub notify: Vec<String>,
+    /// Sign the zone online with DNSSEC and keep its signatures fresh.
+    pub dnssec: Option<DnssecSection>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct DnssecSection {
+    /// Key directory (created, with new keys, if missing).
+    pub keys: PathBuf,
+    #[serde(default = "default_validity_days")]
+    pub validity_days: u32,
+    #[serde(default)]
+    pub nsec3: bool,
+    #[serde(default)]
+    pub nsec3_iterations: u16,
+    /// Hex; RFC 9276 recommends no salt.
+    #[serde(default)]
+    pub nsec3_salt: String,
+    #[serde(default)]
+    pub opt_out: bool,
+}
+
+fn default_validity_days() -> u32 {
+    14
 }
 
 impl Default for Config {
@@ -212,7 +237,17 @@ impl Config {
                         file: file.ok_or_else(|| {
                             format!("{what}: needs a file (or primaries for a secondary zone)")
                         })?,
+                        signing: z
+                            .dnssec
+                            .as_ref()
+                            .map(|d| self.signing_config(d))
+                            .transpose()
+                            .map_err(|e| format!("{what}: dnssec: {e}"))?,
                     }
+                } else if z.dnssec.is_some() {
+                    return Err(format!(
+                        "{what}: a secondary zone is signed by its primary, not here"
+                    ));
                 } else {
                     ZoneSource::Secondary {
                         primaries: parse_addrs(&z.primaries)
@@ -230,6 +265,28 @@ impl Config {
                 })
             })
             .collect()
+    }
+
+    fn signing_config(&self, d: &DnssecSection) -> Result<SigningConfig, String> {
+        if d.validity_days < 2 {
+            return Err("validity_days must be at least 2".into());
+        }
+        let denial = if d.nsec3 {
+            Denial::Nsec3 {
+                iterations: d.nsec3_iterations,
+                salt: data_encoding::HEXLOWER_PERMISSIVE
+                    .decode(d.nsec3_salt.as_bytes())
+                    .map_err(|e| format!("nsec3_salt: {e}"))?,
+                opt_out: d.opt_out,
+            }
+        } else {
+            Denial::Nsec
+        };
+        Ok(SigningConfig {
+            keys: self.resolve_path(&d.keys),
+            denial,
+            validity: Duration::from_secs(d.validity_days as u64 * 86_400),
+        })
     }
 
     /// Forwarders as socket addresses; a bare IP means port 53.
@@ -305,7 +362,7 @@ mod tests {
         assert!(config.recursion.enabled);
         assert!(!config.zones.is_empty());
         let zones = config.zone_configs().unwrap();
-        let ZoneSource::Primary { file } = &zones[0].source else {
+        let ZoneSource::Primary { file, .. } = &zones[0].source else {
             panic!("example zone is a primary zone");
         };
         assert!(file.exists());
@@ -333,5 +390,26 @@ mod tests {
             matches!(&z.source, ZoneSource::Secondary { primaries, file: None } if primaries[0].port() == 53)
         );
         assert_eq!(z.notify[0].port(), 5300);
+
+        let c: Config = toml::from_str(
+            "[[zones]]\norigin = \"a.test\"\nfile = \"a.zone\"\ndnssec = { keys = \"keys\", nsec3 = true, opt_out = true }\n",
+        )
+        .unwrap();
+        let z = &c.zone_configs().unwrap()[0];
+        let ZoneSource::Primary {
+            signing: Some(s), ..
+        } = &z.source
+        else {
+            panic!("signed primary expected");
+        };
+        assert!(matches!(
+            s.denial,
+            Denial::Nsec3 {
+                opt_out: true,
+                iterations: 0,
+                ..
+            }
+        ));
+        assert_eq!(s.validity, Duration::from_secs(14 * 86_400));
     }
 }

@@ -1,7 +1,8 @@
-//! Zone lifecycle: loading primary zones from files, reloading them, sending
-//! NOTIFY to secondaries when they change, and keeping secondary zones in
-//! sync with their primaries (SOA refresh/retry/expire timers, NOTIFY,
-//! AXFR).
+//! Zone lifecycle: loading primary zones from files (signing them online
+//! when configured), reloading them, re-signing before signatures expire,
+//! sending NOTIFY to secondaries when they change, and keeping secondary
+//! zones in sync with their primaries (SOA refresh/retry/expire timers,
+//! NOTIFY, AXFR).
 
 use std::net::SocketAddr;
 use std::path::PathBuf;
@@ -15,6 +16,7 @@ use tokio::time::Instant;
 use crate::acl::Acl;
 use crate::authority::{Zone, ZoneSet};
 use crate::handler::Handler;
+use crate::signing::{self, SigningConfig};
 use crate::transfer;
 
 const TRANSFER_TIMEOUT: Duration = Duration::from_secs(60);
@@ -34,8 +36,12 @@ pub struct ZoneConfig {
 
 #[derive(Clone, Debug)]
 pub enum ZoneSource {
-    /// Loaded from a zone file.
-    Primary { file: PathBuf },
+    /// Loaded from a zone file, and signed with DNSSEC when `signing` is
+    /// set.
+    Primary {
+        file: PathBuf,
+        signing: Option<SigningConfig>,
+    },
     /// Transferred from `primaries`. When `file` is set, the latest copy is
     /// saved there and used at startup until the first refresh.
     Secondary {
@@ -52,9 +58,38 @@ pub struct ZoneManager {
 }
 
 impl ZoneConfig {
+    /// Loads the zone from disk. `current` is the zone being served, if
+    /// any: a signed zone whose content is unchanged is kept as it is, and
+    /// changed content gets a serial above the current one.
+    fn load_with(&self, current: Option<&Zone>) -> Result<Option<Zone>, String> {
+        if let ZoneSource::Primary {
+            file,
+            signing: Some(signing),
+        } = &self.source
+        {
+            let unsigned = read_records(&self.origin, file)?;
+            if let Some(cur) = current
+                && signing::content_view(&unsigned) == signing::content_view(&cur.records())
+                && !signing::resign_after(&cur.records(), signing.validity).is_zero()
+            {
+                return Ok(None);
+            }
+            let min_serial = current.map(|z| z.serial().wrapping_add(1));
+            let signed = signing::sign(&self.origin, unsigned, signing, min_serial)
+                .map_err(|e| format!("{}: {e}", file.display()))?;
+            let zone = Zone::new(&self.origin, signed)?;
+            return Ok(Some(zone.with_transfer_acl(self.allow_transfer.clone())));
+        }
+        self.load()
+    }
+
     fn load(&self) -> Result<Option<Zone>, String> {
         let zone = match &self.source {
-            ZoneSource::Primary { file } => Zone::load(&self.origin, file)?,
+            ZoneSource::Primary {
+                file,
+                signing: None,
+            } => Zone::load(&self.origin, file)?,
+            ZoneSource::Primary { .. } => return self.load_with(None),
             ZoneSource::Secondary {
                 file: Some(file), ..
             } if file.exists() => match Zone::load(&self.origin, file) {
@@ -101,9 +136,12 @@ impl ZoneManager {
         let zones = self.handler.zones();
         for config in &self.configs {
             match &config.source {
-                ZoneSource::Primary { .. } => {
+                ZoneSource::Primary { signing, .. } => {
                     if let Some(zone) = zones.get(&config.origin) {
                         self.send_notifies(config, zone);
+                    }
+                    if let Some(signing) = signing {
+                        tokio::spawn(self.clone().run_signer(config.clone(), signing.clone()));
                     }
                 }
                 ZoneSource::Secondary { primaries, .. } => {
@@ -123,13 +161,14 @@ impl ZoneManager {
     /// changes. Changed zones are announced with NOTIFY.
     pub fn reload(&self) -> Result<usize, String> {
         let _guard = self.reload_lock.lock().expect("reload lock");
+        let before = self.handler.zones();
         let mut loaded = Vec::new();
         for config in self.configs.iter().filter(|c| c.is_primary()) {
-            if let Some(zone) = config.load()? {
+            let current = before.get(&config.origin).map(|z| z.as_ref());
+            if let Some(zone) = config.load_with(current)? {
                 loaded.push((config, Arc::new(zone)));
             }
         }
-        let before = self.handler.zones();
         for (config, zone) in &loaded {
             let changed = before
                 .get(&config.origin)
@@ -153,6 +192,52 @@ impl ZoneManager {
                     }
                 }
             });
+        }
+    }
+
+    /// Re-signs a zone whenever half of its signatures' validity has passed.
+    async fn run_signer(self: Arc<Self>, config: ZoneConfig, signing: SigningConfig) {
+        loop {
+            let wait = match self.handler.zones().get(&config.origin) {
+                Some(zone) => signing::resign_after(&zone.records(), signing.validity),
+                None => Duration::from_secs(60),
+            };
+            // Wake at least hourly so clock jumps and reloads are noticed.
+            tokio::time::sleep(wait.min(Duration::from_secs(3600))).await;
+            let Some(current) = self.handler.zones().get(&config.origin).cloned() else {
+                continue;
+            };
+            if !signing::resign_after(&current.records(), signing.validity).is_zero() {
+                continue;
+            }
+            let _guard = self.reload_lock.lock().expect("reload lock");
+            let ZoneSource::Primary { file, .. } = &config.source else {
+                return;
+            };
+            let result = read_records(&config.origin, file)
+                .and_then(|records| {
+                    signing::sign(
+                        &config.origin,
+                        records,
+                        &signing,
+                        Some(current.serial().wrapping_add(1)),
+                    )
+                })
+                .and_then(|signed| Zone::new(&config.origin, signed));
+            match result {
+                Ok(zone) => {
+                    let zone = Arc::new(zone.with_transfer_acl(config.allow_transfer.clone()));
+                    tracing::info!(zone = %name::fqdn(&config.origin), serial = zone.serial(), "zone re-signed");
+                    self.handler.put_zone(zone.clone());
+                    self.send_notifies(&config, &zone);
+                }
+                Err(e) => {
+                    // Keep serving the old signatures; retry soon.
+                    tracing::error!(zone = %name::fqdn(&config.origin), error = %e, "re-signing failed");
+                    drop(_guard);
+                    tokio::time::sleep(Duration::from_secs(60)).await;
+                }
+            }
         }
     }
 
@@ -241,6 +326,12 @@ impl ZoneManager {
         }
         Err(errors.join("; "))
     }
+}
+
+fn read_records(origin: &str, file: &std::path::Path) -> Result<Vec<Record>, String> {
+    let text = std::fs::read_to_string(file)
+        .map_err(|e| format!("cannot read {}: {e}", file.display()))?;
+    zonefile::parse(&text, origin, &file.display().to_string()).map_err(|e| e.to_string())
 }
 
 /// Writes records as a zone file, atomically.

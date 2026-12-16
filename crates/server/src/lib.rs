@@ -6,6 +6,7 @@ pub mod authority;
 pub mod handler;
 pub mod manager;
 pub mod ratelimit;
+pub mod signing;
 pub mod transfer;
 pub mod transport;
 
@@ -14,4 +15,5 @@ pub use authority::{AuthAnswer, Zone, ZoneSet};
 pub use handler::{Handler, Transport};
 pub use manager::{ZoneConfig, ZoneManager, ZoneSource, load_zones};
 pub use ratelimit::{RateLimitConfig, RateLimiter};
+pub use signing::SigningConfig;
 pub use transport::{Server, ServerConfig};

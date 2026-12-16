@@ -8,12 +8,12 @@ use std::process::ExitCode;
 use std::sync::Arc;
 
 use clap::{Parser, Subcommand};
-use data_encoding::{BASE64, HEXLOWER_PERMISSIVE};
+use data_encoding::HEXLOWER_PERMISSIVE;
 use oakdns_proto::dnssec::now;
-use oakdns_proto::dnssec::sign::{Denial, SigningKey, sign_zone_with};
+use oakdns_proto::dnssec::sign::{Denial, sign_zone_with};
 use oakdns_proto::{RData, Record, name, zonefile};
 use oakdns_resolver::Resolver;
-use oakdns_server::{Acl, Handler, RateLimiter, Server, Zone, ZoneManager, load_zones};
+use oakdns_server::{Acl, Handler, RateLimiter, Server, Zone, ZoneManager, load_zones, signing};
 
 use crate::config::Config;
 
@@ -202,35 +202,6 @@ async fn shutdown_signal() {
     }
 }
 
-fn load_or_create_key(path: &Path, ksk: bool) -> Result<SigningKey, String> {
-    if path.exists() {
-        let text = std::fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display()))?;
-        let der = BASE64
-            .decode(text.trim().as_bytes())
-            .map_err(|e| format!("{}: {e}", path.display()))?;
-        return SigningKey::from_pkcs8(&der, ksk).map_err(|e| format!("{}: {e}", path.display()));
-    }
-    let key = SigningKey::generate(ksk).map_err(|e| e.to_string())?;
-    write_private(path, &BASE64.encode(key.pkcs8()))?;
-    tracing::info!(path = %path.display(), key_tag = key.key_tag(), ksk, "generated new key");
-    Ok(key)
-}
-
-fn write_private(path: &Path, contents: &str) -> Result<(), String> {
-    if let Some(dir) = path.parent() {
-        std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
-    }
-    std::fs::write(path, format!("{contents}\n"))
-        .map_err(|e| format!("{}: {e}", path.display()))?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600))
-            .map_err(|e| format!("{}: {e}", path.display()))?;
-    }
-    Ok(())
-}
-
 fn denial_mode(nsec3: bool, iterations: u16, salt: &str, opt_out: bool) -> Result<Denial, String> {
     if !nsec3 {
         return Ok(Denial::Nsec);
@@ -260,13 +231,7 @@ fn sign_zone_command(
     // Validate the unsigned zone first so mistakes are reported clearly.
     Zone::new(&origin, records.clone())?;
 
-    let stem = if origin.is_empty() {
-        "root".to_string()
-    } else {
-        origin.clone()
-    };
-    let ksk = load_or_create_key(&keys.join(format!("{stem}.ksk.pk8")), true)?;
-    let zsk = load_or_create_key(&keys.join(format!("{stem}.zsk.pk8")), false)?;
+    let (ksk, zsk) = signing::zone_keys(keys, &origin)?;
 
     let inception = now().wrapping_sub(3600);
     let expiration = now().wrapping_add(validity_days.saturating_mul(86_400));

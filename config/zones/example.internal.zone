@@ -1,0 +1,25 @@
+; Example zone served authoritatively by oakdns.
+; Sign it with:  oakdns sign-zone --origin example.internal \
+;                  --zone config/zones/example.internal.zone --keys keys/ \
+;                  --out config/zones/example.internal.signed.zone
+$ORIGIN example.internal.
+$TTL 1h
+
+@       IN SOA  ns1 hostmaster (
+                2026121601 ; serial (YYYYMMDDnn)
+                2h         ; refresh
+                15m        ; retry
+                2w         ; expire
+                5m )       ; negative-caching TTL
+
+        IN NS   ns1
+        IN MX   10 mail
+        IN TXT  "v=spf1 mx -all"
+
+ns1     IN A    192.0.2.1
+mail    IN A    192.0.2.2
+www     IN A    192.0.2.10
+        IN AAAA 2001:db8::10
+app     IN CNAME www
+_imaps._tcp IN SRV 10 5 993 mail
+*.dev   IN A    192.0.2.50

@@ -1,0 +1,270 @@
+//! oakdns: a concurrent, caching, DNSSEC-validating recursive resolver and
+//! authoritative DNS server.
+
+mod config;
+
+use std::path::{Path, PathBuf};
+use std::process::ExitCode;
+use std::sync::Arc;
+
+use clap::{Parser, Subcommand};
+use data_encoding::BASE64;
+use oakdns_proto::dnssec::now;
+use oakdns_proto::dnssec::sign::{SigningKey, sign_zone};
+use oakdns_proto::{RData, Record, name, zonefile};
+use oakdns_resolver::Resolver;
+use oakdns_server::{Acl, Handler, Server, Zone, ZoneSet};
+
+use crate::config::Config;
+
+#[derive(Parser)]
+#[command(version, about, long_about = None)]
+struct Cli {
+    /// Configuration file (defaults are used when omitted).
+    #[arg(short, long, global = true, env = "OAKDNS_CONFIG")]
+    config: Option<PathBuf>,
+
+    /// Validate the configuration and zone files, then exit.
+    #[arg(long)]
+    check: bool,
+
+    #[command(subcommand)]
+    command: Option<Command>,
+}
+
+#[derive(Subcommand)]
+enum Command {
+    /// Sign a zone file with DNSSEC (ECDSA P-256), creating keys if needed.
+    SignZone {
+        /// Zone origin, e.g. example.com
+        #[arg(long)]
+        origin: String,
+        /// Unsigned input zone file.
+        #[arg(long)]
+        zone: PathBuf,
+        /// Directory holding the key-signing and zone-signing keys.
+        #[arg(long)]
+        keys: PathBuf,
+        /// Where to write the signed zone.
+        #[arg(long)]
+        out: PathBuf,
+        /// Signature validity in days.
+        #[arg(long, default_value_t = 30)]
+        validity_days: u32,
+    },
+}
+
+fn main() -> ExitCode {
+    let cli = Cli::parse();
+    tracing_subscriber::fmt()
+        .with_env_filter(
+            tracing_subscriber::EnvFilter::try_from_default_env()
+                .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new("info")),
+        )
+        .with_target(false)
+        .with_writer(std::io::stderr)
+        .with_ansi(std::io::IsTerminal::is_terminal(&std::io::stderr()))
+        .init();
+
+    let result = match cli.command {
+        Some(Command::SignZone {
+            origin,
+            zone,
+            keys,
+            out,
+            validity_days,
+        }) => sign_zone_command(&origin, &zone, &keys, &out, validity_days),
+        None => run_server(cli.config.as_deref(), cli.check),
+    };
+    match result {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(e) => {
+            tracing::error!("{e}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+fn run_server(config_path: Option<&Path>, check: bool) -> Result<(), String> {
+    let config = match config_path {
+        Some(path) => Config::load(path)?,
+        None => Config::default(),
+    };
+    let zones = load_zones(&config)?;
+    for zone in zones.zones() {
+        tracing::info!(
+            zone = %name::fqdn(zone.origin()),
+            serial = zone.serial(),
+            records = zone.record_count(),
+            signed = zone.is_signed(),
+            "loaded zone"
+        );
+    }
+    let acl = Acl::parse(&config.recursion.allow)?;
+    if config.recursion.enabled && config.recursion.allow.iter().any(|a| a.ends_with("/0")) {
+        tracing::warn!(
+            "recursion is open to the whole internet; open resolvers are abused for \
+             DDoS amplification. Restrict recursion.allow to your own networks."
+        );
+    }
+    let resolver_config = config.resolver_config()?;
+    if check {
+        println!("configuration OK ({} zone(s))", zones.zones().len());
+        return Ok(());
+    }
+
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()
+        .map_err(|e| format!("cannot start runtime: {e}"))?;
+    runtime.block_on(async move {
+        let resolver = config
+            .recursion
+            .enabled
+            .then(|| Arc::new(Resolver::new(resolver_config)));
+        let handler = Arc::new(Handler::new(
+            zones,
+            resolver,
+            acl,
+            config.server.max_udp_payload,
+        ));
+        let server = Server::bind(config.server_config(), handler.clone())
+            .await
+            .map_err(|e| format!("cannot bind {:?}: {e}", config.server.listen))?;
+
+        #[cfg(unix)]
+        tokio::spawn(reload_on_sighup(config, handler));
+
+        server.run(shutdown_signal()).await;
+        Ok(())
+    })
+}
+
+fn load_zones(config: &Config) -> Result<ZoneSet, String> {
+    let zones = config
+        .zones
+        .iter()
+        .map(|z| Zone::load(&z.origin, &config.zone_path(z)))
+        .collect::<Result<Vec<_>, _>>()?;
+    ZoneSet::new(zones)
+}
+
+#[cfg(unix)]
+async fn reload_on_sighup(config: Config, handler: Arc<Handler>) {
+    use tokio::signal::unix::{SignalKind, signal};
+    let Ok(mut hup) = signal(SignalKind::hangup()) else {
+        tracing::warn!("cannot install SIGHUP handler; zone reloads disabled");
+        return;
+    };
+    while hup.recv().await.is_some() {
+        match load_zones(&config) {
+            Ok(zones) => {
+                let count = zones.zones().len();
+                handler.replace_zones(zones);
+                if let Some(resolver) = handler.resolver() {
+                    resolver.cache().clear();
+                }
+                tracing::info!(zones = count, "reloaded zones");
+            }
+            Err(e) => tracing::error!("zone reload failed, keeping previous zones: {e}"),
+        }
+    }
+}
+
+async fn shutdown_signal() {
+    let ctrl_c = async {
+        let _ = tokio::signal::ctrl_c().await;
+    };
+    #[cfg(unix)]
+    let terminate = async {
+        use tokio::signal::unix::{SignalKind, signal};
+        match signal(SignalKind::terminate()) {
+            Ok(mut s) => {
+                s.recv().await;
+            }
+            Err(_) => std::future::pending().await,
+        }
+    };
+    #[cfg(not(unix))]
+    let terminate = std::future::pending::<()>();
+    tokio::select! {
+        _ = ctrl_c => {},
+        _ = terminate => {},
+    }
+}
+
+fn load_or_create_key(path: &Path, ksk: bool) -> Result<SigningKey, String> {
+    if path.exists() {
+        let text = std::fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display()))?;
+        let der = BASE64
+            .decode(text.trim().as_bytes())
+            .map_err(|e| format!("{}: {e}", path.display()))?;
+        return SigningKey::from_pkcs8(&der, ksk).map_err(|e| format!("{}: {e}", path.display()));
+    }
+    let key = SigningKey::generate(ksk).map_err(|e| e.to_string())?;
+    write_private(path, &BASE64.encode(key.pkcs8()))?;
+    tracing::info!(path = %path.display(), key_tag = key.key_tag(), ksk, "generated new key");
+    Ok(key)
+}
+
+fn write_private(path: &Path, contents: &str) -> Result<(), String> {
+    if let Some(dir) = path.parent() {
+        std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+    }
+    std::fs::write(path, format!("{contents}\n"))
+        .map_err(|e| format!("{}: {e}", path.display()))?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600))
+            .map_err(|e| format!("{}: {e}", path.display()))?;
+    }
+    Ok(())
+}
+
+fn sign_zone_command(
+    origin: &str,
+    zone: &Path,
+    keys: &Path,
+    out: &Path,
+    validity_days: u32,
+) -> Result<(), String> {
+    let origin = name::normalize(origin).map_err(|e| e.to_string())?;
+    let text = std::fs::read_to_string(zone).map_err(|e| format!("{}: {e}", zone.display()))?;
+    let records =
+        zonefile::parse(&text, &origin, &zone.display().to_string()).map_err(|e| e.to_string())?;
+    // Validate the unsigned zone first so mistakes are reported clearly.
+    Zone::new(&origin, records.clone())?;
+
+    let stem = if origin.is_empty() {
+        "root".to_string()
+    } else {
+        origin.clone()
+    };
+    let ksk = load_or_create_key(&keys.join(format!("{stem}.ksk.pk8")), true)?;
+    let zsk = load_or_create_key(&keys.join(format!("{stem}.zsk.pk8")), false)?;
+
+    let inception = now().wrapping_sub(3600);
+    let expiration = now().wrapping_add(validity_days.saturating_mul(86_400));
+    let signed = sign_zone(&origin, records, &ksk, &zsk, inception, expiration)
+        .map_err(|e| e.to_string())?;
+    Zone::new(&origin, signed.clone())?;
+
+    let mut output = format!(
+        "; Signed by oakdns {} on {} (valid {} days). Do not edit; re-sign instead.\n",
+        env!("CARGO_PKG_VERSION"),
+        oakdns_proto::time::format_timestamp(now()),
+        validity_days
+    );
+    for rec in &signed {
+        output.push_str(&rec.to_string());
+        output.push('\n');
+    }
+    std::fs::write(out, output).map_err(|e| format!("{}: {e}", out.display()))?;
+
+    let ds = Record::new(origin.clone(), 3600, RData::DS(ksk.ds(&origin)));
+    println!("Wrote {} records to {}", signed.len(), out.display());
+    println!("Publish this DS record in the parent zone (e.g. at your registrar):");
+    println!("{ds}");
+    Ok(())
+}

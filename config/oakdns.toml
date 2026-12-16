@@ -1,0 +1,37 @@
+# oakdns configuration. Every key is optional; defaults are shown.
+
+[server]
+# UDP and TCP are both served on each address.
+listen = ["0.0.0.0:2053", "[::]:2053"]
+# Largest UDP response (EDNS). 1232 avoids IP fragmentation (DNS flag day 2020).
+max_udp_payload = 1232
+# In-flight UDP queries; excess queries are dropped instead of queued.
+max_concurrent_queries = 4096
+max_tcp_connections = 512
+tcp_idle_timeout_secs = 10
+
+[recursion]
+enabled = true
+# Only these clients may use recursion. Never allow 0.0.0.0/0 on a public
+# address: open resolvers are abused for DDoS amplification.
+allow = ["127.0.0.0/8", "::1/128", "10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "fc00::/7"]
+# Forward to upstream resolvers instead of resolving from the root servers.
+# DNSSEC validation still happens locally.
+# forwarders = ["1.1.1.1", "9.9.9.9:53"]
+forwarders = []
+dnssec_validation = true
+query_timeout_ms = 1500
+# Contact name servers over IPv6 as well (needs working IPv6).
+ipv6 = false
+max_queries_per_request = 150
+
+[cache]
+max_entries = 100000
+max_ttl_secs = 86400
+min_ttl_secs = 0
+max_negative_ttl_secs = 3600
+
+# Authoritative zones. Paths are relative to this file.
+[[zones]]
+origin = "example.internal"
+file = "zones/example.internal.zone"

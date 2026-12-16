@@ -15,6 +15,7 @@ categories = ["network-programming"]
 [dependencies]
 oakdns-proto.workspace = true
 oakdns-resolver.workspace = true
+rand.workspace = true
 data-encoding.workspace = true
 tokio.workspace = true
 tracing.workspace = true

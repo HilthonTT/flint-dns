@@ -103,6 +103,8 @@ pub const CLASS_CH: u16 = 3;
 pub const CLASS_ANY: u16 = 255;
 
 pub const OPCODE_QUERY: u8 = 0;
+/// Zone change notification (RFC 1996).
+pub const OPCODE_NOTIFY: u8 = 4;
 
 /// A response code, including EDNS extended codes.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Default)]
@@ -115,6 +117,9 @@ impl Rcode {
     pub const NXDOMAIN: Rcode = Rcode(3);
     pub const NOTIMP: Rcode = Rcode(4);
     pub const REFUSED: Rcode = Rcode(5);
+    /// Not authoritative for the zone (RFC 2136); also used for NOTIFY and
+    /// transfers of zones we don't serve.
+    pub const NOTAUTH: Rcode = Rcode(9);
     pub const BADVERS: Rcode = Rcode(16);
 }
 
@@ -127,6 +132,7 @@ impl fmt::Display for Rcode {
             3 => "NXDOMAIN",
             4 => "NOTIMP",
             5 => "REFUSED",
+            9 => "NOTAUTH",
             16 => "BADVERS",
             n => return write!(f, "RCODE{n}"),
         };

@@ -184,14 +184,13 @@ async fn serve_connection(
         if !matches!(timeout(idle, stream.read_exact(&mut buf)).await, Ok(Ok(_))) {
             return;
         }
-        let Some(resp) = handler.handle(&buf, peer.ip(), Transport::Tcp).await else {
-            continue;
-        };
-        let mut framed = Vec::with_capacity(resp.len() + 2);
-        framed.extend_from_slice(&(resp.len() as u16).to_be_bytes());
-        framed.extend_from_slice(&resp);
-        if !matches!(timeout(idle, stream.write_all(&framed)).await, Ok(Ok(_))) {
-            return;
+        for resp in handler.handle_stream(&buf, peer.ip(), Transport::Tcp).await {
+            let mut framed = Vec::with_capacity(resp.len() + 2);
+            framed.extend_from_slice(&(resp.len() as u16).to_be_bytes());
+            framed.extend_from_slice(&resp);
+            if !matches!(timeout(idle, stream.write_all(&framed)).await, Ok(Ok(_))) {
+                return;
+            }
         }
     }
 }

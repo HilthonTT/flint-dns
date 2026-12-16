@@ -4,11 +4,14 @@
 pub mod acl;
 pub mod authority;
 pub mod handler;
+pub mod manager;
 pub mod ratelimit;
+pub mod transfer;
 pub mod transport;
 
 pub use acl::Acl;
 pub use authority::{AuthAnswer, Zone, ZoneSet};
 pub use handler::{Handler, Transport};
+pub use manager::{ZoneConfig, ZoneManager, ZoneSource, load_zones};
 pub use ratelimit::{RateLimitConfig, RateLimiter};
 pub use transport::{Server, ServerConfig};

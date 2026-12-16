@@ -355,6 +355,7 @@ dependencies = [
  "data-encoding",
  "oakdns-proto",
  "oakdns-resolver",
+ "rand",
  "tempfile",
  "tokio",
  "tracing",

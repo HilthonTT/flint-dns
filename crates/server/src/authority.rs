@@ -2,10 +2,14 @@
 //! extended with DNSSEC (RFC 4035 section 3.1) for pre-signed zones.
 
 use std::collections::{HashMap, HashSet};
+use std::net::IpAddr;
 use std::path::Path;
+use std::sync::Arc;
 
 use oakdns_proto::dnssec::denial;
 use oakdns_proto::{RData, Rcode, Record, RecordType, name, zonefile};
+
+use crate::acl::Acl;
 
 const MAX_CNAME_CHAIN: usize = 8;
 
@@ -29,6 +33,8 @@ pub struct Zone {
     names: HashSet<String>,
     soa: Record,
     signed: bool,
+    /// Clients allowed to transfer the zone (AXFR/IXFR).
+    allow_transfer: Acl,
 }
 
 enum Step {
@@ -119,7 +125,47 @@ impl Zone {
             names,
             soa,
             signed,
+            allow_transfer: Acl::default(),
         })
+    }
+
+    /// Sets which clients may transfer this zone.
+    pub fn with_transfer_acl(mut self, acl: Acl) -> Zone {
+        self.allow_transfer = acl;
+        self
+    }
+
+    pub fn allows_transfer(&self, client: IpAddr) -> bool {
+        self.allow_transfer.allows(client)
+    }
+
+    pub fn soa(&self) -> &Record {
+        &self.soa
+    }
+
+    /// SOA refresh, retry and expire timers, in seconds.
+    pub fn timers(&self) -> (u32, u32, u32) {
+        match &self.soa.rdata {
+            RData::SOA(s) => (s.refresh, s.retry, s.expire),
+            _ => (3600, 600, 604_800),
+        }
+    }
+
+    /// Every record, SOA first, then in canonical order (for transfers and
+    /// for writing the zone back to disk).
+    pub fn records(&self) -> Vec<Record> {
+        let mut out: Vec<Record> = self
+            .nodes
+            .values()
+            .flatten()
+            .filter(|r| r.rtype() != RecordType::SOA || r.name != self.origin)
+            .cloned()
+            .collect();
+        out.sort_by(|a, b| {
+            name::canonical_cmp(&a.name, &b.name).then(a.rtype().to_u16().cmp(&b.rtype().to_u16()))
+        });
+        out.insert(0, self.soa.clone());
+        out
     }
 
     pub fn origin(&self) -> &str {
@@ -486,13 +532,17 @@ fn dedup(records: &mut Vec<Record>) {
 }
 
 /// All loaded zones.
-#[derive(Debug, Default)]
+#[derive(Debug, Default, Clone)]
 pub struct ZoneSet {
-    zones: Vec<Zone>,
+    zones: Vec<Arc<Zone>>,
 }
 
 impl ZoneSet {
     pub fn new(zones: Vec<Zone>) -> Result<ZoneSet, String> {
+        ZoneSet::from_shared(zones.into_iter().map(Arc::new).collect())
+    }
+
+    pub fn from_shared(zones: Vec<Arc<Zone>>) -> Result<ZoneSet, String> {
         let mut seen = HashSet::new();
         for z in &zones {
             if !seen.insert(z.origin.clone()) {
@@ -505,8 +555,37 @@ impl ZoneSet {
         Ok(ZoneSet { zones })
     }
 
-    pub fn zones(&self) -> &[Zone] {
+    pub fn zones(&self) -> &[Arc<Zone>] {
         &self.zones
+    }
+
+    /// The zone whose origin is exactly `origin`.
+    pub fn get(&self, origin: &str) -> Option<&Arc<Zone>> {
+        self.zones.iter().find(|z| z.origin == origin)
+    }
+
+    /// A copy with `zone` added, replacing any zone with the same origin.
+    pub fn with_zone(&self, zone: Arc<Zone>) -> ZoneSet {
+        let mut zones: Vec<Arc<Zone>> = self
+            .zones
+            .iter()
+            .filter(|z| z.origin != zone.origin)
+            .cloned()
+            .collect();
+        zones.push(zone);
+        ZoneSet { zones }
+    }
+
+    /// A copy without the zone `origin`.
+    pub fn without(&self, origin: &str) -> ZoneSet {
+        ZoneSet {
+            zones: self
+                .zones
+                .iter()
+                .filter(|z| z.origin != origin)
+                .cloned()
+                .collect(),
+        }
     }
 
     pub fn is_empty(&self) -> bool {
@@ -519,6 +598,7 @@ impl ZoneSet {
         let mut candidates: Vec<&Zone> = self
             .zones
             .iter()
+            .map(|z| z.as_ref())
             .filter(|z| name::is_subdomain(qname, &z.origin))
             .collect();
         candidates.sort_by_key(|z| std::cmp::Reverse(name::label_count(&z.origin)));

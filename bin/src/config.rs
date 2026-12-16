@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use oakdns_resolver::{CacheConfig, ROOT_HINTS, ResolverConfig};
-use oakdns_server::{RateLimitConfig, ServerConfig};
+use oakdns_server::{Acl, RateLimitConfig, ServerConfig, ZoneConfig, ZoneSource};
 use serde::Deserialize;
 
 #[derive(Debug, Deserialize)]
@@ -83,7 +83,18 @@ impl Default for RateLimitSection {
 #[serde(deny_unknown_fields)]
 pub struct ZoneSection {
     pub origin: String,
-    pub file: PathBuf,
+    /// Zone file. For a secondary zone, optional: where the transferred
+    /// copy is saved.
+    pub file: Option<PathBuf>,
+    /// Makes this a secondary zone transferred from these servers.
+    #[serde(default)]
+    pub primaries: Vec<String>,
+    /// Clients allowed to transfer the zone (CIDR notation).
+    #[serde(default)]
+    pub allow_transfer: Vec<String>,
+    /// Servers to NOTIFY when the zone changes.
+    #[serde(default)]
+    pub notify: Vec<String>,
 }
 
 impl Default for Config {
@@ -177,31 +188,53 @@ impl Config {
             );
         }
         self.forwarders()?;
+        self.zone_configs()?;
         Ok(())
     }
 
-    pub fn zone_path(&self, zone: &ZoneSection) -> PathBuf {
-        if zone.file.is_absolute() {
-            zone.file.clone()
+    fn resolve_path(&self, path: &Path) -> PathBuf {
+        if path.is_absolute() {
+            path.to_path_buf()
         } else {
-            self.base_dir.join(&zone.file)
+            self.base_dir.join(path)
         }
+    }
+
+    /// The zones to serve, with paths resolved and addresses parsed.
+    pub fn zone_configs(&self) -> Result<Vec<ZoneConfig>, String> {
+        self.zones
+            .iter()
+            .map(|z| {
+                let what = format!("zone {}", z.origin);
+                let file = z.file.as_deref().map(|f| self.resolve_path(f));
+                let source = if z.primaries.is_empty() {
+                    ZoneSource::Primary {
+                        file: file.ok_or_else(|| {
+                            format!("{what}: needs a file (or primaries for a secondary zone)")
+                        })?,
+                    }
+                } else {
+                    ZoneSource::Secondary {
+                        primaries: parse_addrs(&z.primaries)
+                            .map_err(|e| format!("{what}: primaries: {e}"))?,
+                        file,
+                    }
+                };
+                Ok(ZoneConfig {
+                    origin: oakdns_proto::name::normalize(&z.origin)
+                        .map_err(|e| format!("{what}: {e}"))?,
+                    source,
+                    allow_transfer: Acl::parse(&z.allow_transfer)
+                        .map_err(|e| format!("{what}: allow_transfer: {e}"))?,
+                    notify: parse_addrs(&z.notify).map_err(|e| format!("{what}: notify: {e}"))?,
+                })
+            })
+            .collect()
     }
 
     /// Forwarders as socket addresses; a bare IP means port 53.
     pub fn forwarders(&self) -> Result<Vec<SocketAddr>, String> {
-        self.recursion
-            .forwarders
-            .iter()
-            .map(|f| {
-                f.parse::<SocketAddr>()
-                    .or_else(|_| {
-                        f.parse::<std::net::IpAddr>()
-                            .map(|ip| SocketAddr::new(ip, 53))
-                    })
-                    .map_err(|_| format!("invalid forwarder address {f:?}"))
-            })
-            .collect()
+        parse_addrs(&self.recursion.forwarders).map_err(|e| format!("forwarders: {e}"))
     }
 
     pub fn server_config(&self) -> ServerConfig {
@@ -247,6 +280,20 @@ impl Config {
     }
 }
 
+/// Parses `ip`, `ip:port` or `[v6]:port`; a bare IP means port 53.
+fn parse_addrs(list: &[String]) -> Result<Vec<SocketAddr>, String> {
+    list.iter()
+        .map(|a| {
+            a.parse::<SocketAddr>()
+                .or_else(|_| {
+                    a.parse::<std::net::IpAddr>()
+                        .map(|ip| SocketAddr::new(ip, 53))
+                })
+                .map_err(|_| format!("invalid address {a:?}"))
+        })
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -257,7 +304,11 @@ mod tests {
         let config = Config::load(&path).unwrap();
         assert!(config.recursion.enabled);
         assert!(!config.zones.is_empty());
-        assert!(config.zone_path(&config.zones[0]).exists());
+        let zones = config.zone_configs().unwrap();
+        let ZoneSource::Primary { file } = &zones[0].source else {
+            panic!("example zone is a primary zone");
+        };
+        assert!(file.exists());
     }
 
     #[test]
@@ -270,5 +321,17 @@ mod tests {
         assert!(c.forwarders().is_err());
         let c: Config = toml::from_str("[recursion]\nenabled = false\n").unwrap();
         assert!(c.validate().is_err());
+
+        let c: Config = toml::from_str("[[zones]]\norigin = \"a.test\"\n").unwrap();
+        assert!(c.zone_configs().is_err(), "a primary zone needs a file");
+        let c: Config = toml::from_str(
+            "[[zones]]\norigin = \"a.test\"\nprimaries = [\"192.0.2.1\"]\nnotify = [\"[2001:db8::1]:5300\"]\n",
+        )
+        .unwrap();
+        let z = &c.zone_configs().unwrap()[0];
+        assert!(
+            matches!(&z.source, ZoneSource::Secondary { primaries, file: None } if primaries[0].port() == 53)
+        );
+        assert_eq!(z.notify[0].port(), 5300);
     }
 }

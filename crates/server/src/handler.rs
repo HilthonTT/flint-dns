@@ -1,17 +1,19 @@
 //! Turns a request into a response: policy checks, then authoritative data,
 //! then (for permitted clients) recursion.
 
+use std::collections::HashMap;
 use std::net::IpAddr;
 use std::sync::{Arc, RwLock};
 
 use oakdns_proto::dnssec::Security;
 use oakdns_proto::message::{MAX_MESSAGE_LEN, MIN_UDP_PAYLOAD, peek_header};
-use oakdns_proto::types::{CLASS_IN, OPCODE_QUERY};
-use oakdns_proto::{Edns, Header, Message, Rcode, Record, RecordType, name};
+use oakdns_proto::time::serial_le;
+use oakdns_proto::types::{CLASS_IN, OPCODE_NOTIFY, OPCODE_QUERY};
+use oakdns_proto::{Edns, Header, Message, RData, Rcode, Record, RecordType, name};
 use oakdns_resolver::Resolver;
 
 use crate::acl::Acl;
-use crate::authority::ZoneSet;
+use crate::authority::{Zone, ZoneSet};
 use crate::ratelimit::{RateLimiter, Verdict, slipped};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -26,7 +28,18 @@ pub struct Handler {
     recursion_acl: Acl,
     max_udp_payload: u16,
     rate_limiter: Option<RateLimiter>,
+    /// Secondary zones: who may NOTIFY us, and how to wake the refresher.
+    secondaries: RwLock<HashMap<String, Secondary>>,
 }
+
+struct Secondary {
+    primaries: Vec<IpAddr>,
+    wake: Arc<tokio::sync::Notify>,
+}
+
+/// Records per zone transfer message (each message stays well under 64 KiB
+/// for ordinary records; oversized batches are split further).
+const TRANSFER_BATCH: usize = 64;
 
 impl Handler {
     pub fn new(
@@ -41,6 +54,7 @@ impl Handler {
             recursion_acl,
             max_udp_payload: max_udp_payload.max(MIN_UDP_PAYLOAD),
             rate_limiter: None,
+            secondaries: RwLock::new(HashMap::new()),
         }
     }
 
@@ -59,12 +73,143 @@ impl Handler {
         self.zones.read().expect("zones lock").clone()
     }
 
+    /// Adds or replaces one zone.
+    pub fn put_zone(&self, zone: Arc<Zone>) {
+        let mut zones = self.zones.write().expect("zones lock");
+        *zones = Arc::new(zones.with_zone(zone));
+    }
+
+    /// Stops serving a zone.
+    pub fn remove_zone(&self, origin: &str) {
+        let mut zones = self.zones.write().expect("zones lock");
+        *zones = Arc::new(zones.without(origin));
+    }
+
+    /// Registers a secondary zone: NOTIFY from one of `primaries` wakes
+    /// `wake`.
+    pub fn register_secondary(
+        &self,
+        origin: &str,
+        primaries: Vec<IpAddr>,
+        wake: Arc<tokio::sync::Notify>,
+    ) {
+        self.secondaries
+            .write()
+            .expect("secondaries lock")
+            .insert(origin.to_string(), Secondary { primaries, wake });
+    }
+
     pub fn resolver(&self) -> Option<&Arc<Resolver>> {
         self.resolver.as_ref()
     }
 
     fn recursion_allowed(&self, client: IpAddr) -> bool {
         self.resolver.is_some() && self.recursion_acl.allows(client)
+    }
+
+    /// Handles one request on a stream transport, where zone transfers can
+    /// produce several response messages.
+    pub async fn handle_stream(
+        &self,
+        data: &[u8],
+        client: IpAddr,
+        transport: Transport,
+    ) -> Vec<Vec<u8>> {
+        if let Ok(req) = Message::from_bytes(data)
+            && !req.header.response
+            && req.header.opcode == OPCODE_QUERY
+            && let [q] = req.questions.as_slice()
+            && matches!(q.qtype, RecordType::AXFR | RecordType::IXFR)
+            && q.qclass == CLASS_IN
+        {
+            return self.transfer(&req, client);
+        }
+        self.handle(data, client, transport)
+            .await
+            .into_iter()
+            .collect()
+    }
+
+    /// Serves AXFR, and IXFR as a full transfer (RFC 1995 section 4) unless
+    /// the client is already current.
+    fn transfer(&self, req: &Message, client: IpAddr) -> Vec<Vec<u8>> {
+        let q = &req.questions[0];
+        let reply = |rcode: Rcode| {
+            let mut resp = Message::response_to(req);
+            resp.set_rcode(rcode);
+            resp.to_bytes(MAX_MESSAGE_LEN).ok().into_iter().collect()
+        };
+        let zones = self.zones();
+        let Some(zone) = zones.get(&q.name) else {
+            return reply(Rcode::NOTAUTH);
+        };
+        if !zone.allows_transfer(client) {
+            tracing::info!(%client, zone = %name::fqdn(&q.name), "zone transfer refused");
+            return reply(Rcode::REFUSED);
+        }
+        if q.qtype == RecordType::IXFR {
+            let client_serial = req.authorities.iter().find_map(|r| match &r.rdata {
+                RData::SOA(s) if r.name == q.name => Some(s.serial),
+                _ => None,
+            });
+            if client_serial.is_some_and(|s| serial_le(zone.serial(), s)) {
+                let mut resp = Message::response_to(req);
+                resp.header.authoritative = true;
+                resp.answers.push(zone.soa().clone());
+                return resp.to_bytes(MAX_MESSAGE_LEN).ok().into_iter().collect();
+            }
+        }
+
+        let mut records = zone.records();
+        records.push(zone.soa().clone());
+        let mut out = Vec::new();
+        let mut rest: &[Record] = &records;
+        let mut batch = TRANSFER_BATCH;
+        while !rest.is_empty() {
+            let take = batch.min(rest.len());
+            let mut msg = Message::response_to(req);
+            msg.header.authoritative = true;
+            if !out.is_empty() {
+                msg.questions.clear();
+            }
+            msg.answers = rest[..take].to_vec();
+            match msg.to_bytes(MAX_MESSAGE_LEN) {
+                Ok(bytes) => {
+                    out.push(bytes);
+                    rest = &rest[take..];
+                    batch = TRANSFER_BATCH;
+                }
+                Err(_) if take > 1 => batch = take / 2,
+                Err(e) => {
+                    tracing::warn!(error = %e, "record too large to transfer");
+                    return reply(Rcode::SERVFAIL);
+                }
+            }
+        }
+        tracing::info!(%client, zone = %name::fqdn(&q.name), serial = zone.serial(), records = records.len() - 1, "zone transferred");
+        out
+    }
+
+    /// Handles NOTIFY (RFC 1996) for secondary zones.
+    fn notify(&self, req: &Message, client: IpAddr, mut resp: Message) -> Message {
+        let Some(q) = req.questions.first() else {
+            resp.set_rcode(Rcode::FORMERR);
+            return resp;
+        };
+        let secondaries = self.secondaries.read().expect("secondaries lock");
+        match secondaries.get(&q.name) {
+            Some(s) if s.primaries.contains(&client) => {
+                tracing::info!(%client, zone = %name::fqdn(&q.name), "NOTIFY received");
+                s.wake.notify_one();
+                resp.header.authoritative = true;
+            }
+            Some(_) => {
+                tracing::info!(%client, zone = %name::fqdn(&q.name), "NOTIFY from a non-primary ignored");
+                resp.set_rcode(Rcode::REFUSED);
+            }
+            None => resp.set_rcode(Rcode::NOTAUTH),
+        }
+        resp
     }
 
     /// Handles one wire-format request. Returns `None` when no reply
@@ -139,6 +284,9 @@ impl Handler {
                 return resp;
             }
         }
+        if req.header.opcode == OPCODE_NOTIFY {
+            return self.notify(req, client, resp);
+        }
         if req.header.opcode != OPCODE_QUERY {
             resp.set_rcode(Rcode::NOTIMP);
             return resp;
@@ -151,12 +299,23 @@ impl Handler {
             resp.set_rcode(Rcode::REFUSED);
             return resp;
         }
-        if matches!(
-            question.qtype,
-            RecordType::AXFR | RecordType::IXFR | RecordType::OPT
-        ) {
-            // Zone transfers are not offered.
+        if matches!(question.qtype, RecordType::AXFR | RecordType::OPT) {
+            // AXFR needs a stream transport (see handle_stream).
             resp.set_rcode(Rcode::REFUSED);
+            return resp;
+        }
+        if question.qtype == RecordType::IXFR {
+            // Over UDP, answer with just the SOA: the client then retries
+            // over TCP if it is behind (RFC 1995 section 2).
+            let zones = self.zones();
+            match zones.get(&question.name) {
+                Some(zone) if zone.allows_transfer(client) => {
+                    resp.header.authoritative = true;
+                    resp.answers.push(zone.soa().clone());
+                }
+                Some(_) => resp.set_rcode(Rcode::REFUSED),
+                None => resp.set_rcode(Rcode::NOTAUTH),
+            }
             return resp;
         }
 

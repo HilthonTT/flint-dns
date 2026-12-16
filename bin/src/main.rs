@@ -13,7 +13,7 @@ use oakdns_proto::dnssec::now;
 use oakdns_proto::dnssec::sign::{SigningKey, sign_zone};
 use oakdns_proto::{RData, Record, name, zonefile};
 use oakdns_resolver::Resolver;
-use oakdns_server::{Acl, Handler, RateLimiter, Server, Zone, ZoneSet};
+use oakdns_server::{Acl, Handler, RateLimiter, Server, Zone, ZoneManager, load_zones};
 
 use crate::config::Config;
 
@@ -90,7 +90,8 @@ fn run_server(config_path: Option<&Path>, check: bool) -> Result<(), String> {
         Some(path) => Config::load(path)?,
         None => Config::default(),
     };
-    let zones = load_zones(&config)?;
+    let zone_configs = config.zone_configs()?;
+    let zones = load_zones(&zone_configs)?;
     for zone in zones.zones() {
         tracing::info!(
             zone = %name::fqdn(zone.origin()),
@@ -130,35 +131,27 @@ fn run_server(config_path: Option<&Path>, check: bool) -> Result<(), String> {
             .await
             .map_err(|e| format!("cannot bind {:?}: {e}", config.server.listen))?;
 
+        let manager = ZoneManager::new(zone_configs, handler.clone());
+        manager.start();
+
         #[cfg(unix)]
-        tokio::spawn(reload_on_sighup(config, handler));
+        tokio::spawn(reload_on_sighup(manager, handler));
 
         server.run(shutdown_signal()).await;
         Ok(())
     })
 }
 
-fn load_zones(config: &Config) -> Result<ZoneSet, String> {
-    let zones = config
-        .zones
-        .iter()
-        .map(|z| Zone::load(&z.origin, &config.zone_path(z)))
-        .collect::<Result<Vec<_>, _>>()?;
-    ZoneSet::new(zones)
-}
-
 #[cfg(unix)]
-async fn reload_on_sighup(config: Config, handler: Arc<Handler>) {
+async fn reload_on_sighup(manager: Arc<ZoneManager>, handler: Arc<Handler>) {
     use tokio::signal::unix::{SignalKind, signal};
     let Ok(mut hup) = signal(SignalKind::hangup()) else {
         tracing::warn!("cannot install SIGHUP handler; zone reloads disabled");
         return;
     };
     while hup.recv().await.is_some() {
-        match load_zones(&config) {
-            Ok(zones) => {
-                let count = zones.zones().len();
-                handler.replace_zones(zones);
+        match manager.reload() {
+            Ok(count) => {
                 if let Some(resolver) = handler.resolver() {
                     resolver.cache().clear();
                 }

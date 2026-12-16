@@ -76,7 +76,8 @@ pub fn is_reply_to(resp: &Message, query: &Message) -> bool {
         && resp.questions == query.questions
 }
 
-async fn udp_exchange(server: SocketAddr, msg: &Message, wait: Duration) -> Result<Message> {
+/// Sends `msg` over UDP from a fresh random port and waits for its reply.
+pub async fn udp_exchange(server: SocketAddr, msg: &Message, wait: Duration) -> Result<Message> {
     let bind: SocketAddr = if server.is_ipv4() {
         (Ipv4Addr::UNSPECIFIED, 0).into()
     } else {
@@ -102,7 +103,8 @@ async fn udp_exchange(server: SocketAddr, msg: &Message, wait: Duration) -> Resu
     }
 }
 
-async fn tcp_exchange(server: SocketAddr, msg: &Message, wait: Duration) -> Result<Message> {
+/// Sends `msg` over TCP and waits for its reply.
+pub async fn tcp_exchange(server: SocketAddr, msg: &Message, wait: Duration) -> Result<Message> {
     let exchange = async {
         let mut stream = TcpStream::connect(server).await?;
         let bytes = msg.to_bytes(MAX_MESSAGE_LEN)?;

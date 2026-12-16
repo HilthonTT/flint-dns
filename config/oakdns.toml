@@ -49,3 +49,15 @@ ipv6_prefix_len = 56
 [[zones]]
 origin = "example.internal"
 file = "zones/example.internal.zone"
+# Clients allowed to transfer the zone (AXFR/IXFR over TCP). Default: none.
+allow_transfer = ["127.0.0.1"]
+# Secondaries to NOTIFY when the zone changes (on reload).
+notify = []
+
+# A secondary zone: transferred from its primaries, refreshed on their SOA
+# timers and immediately on NOTIFY. `file` is optional and keeps a copy so
+# the zone is served across restarts.
+# [[zones]]
+# origin = "example.com"
+# primaries = ["192.0.2.53"]
+# file = "zones/example.com.secondary.zone"

@@ -1,7 +1,8 @@
-//! DNS wire protocol for oakdns.
+//! DNS wire protocol and DNSSEC primitives for oakdns.
 //!
 //! Names are kept in normalized presentation form throughout (see [`name`]).
 
+pub mod dnssec;
 pub mod error;
 pub mod header;
 pub mod message;

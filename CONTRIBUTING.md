@@ -1,0 +1,33 @@
+# Contributing to oakdns
+
+Thanks for helping! Bug reports, fixes, tests and documentation are all welcome.
+
+## Getting started
+
+```sh
+git clone https://github.com/HilthonTT/federation
+cd federation
+cargo test --workspace
+```
+
+You need Rust 1.88 or newer. The full integration suite runs on Linux. On macOS and Windows the loopback DNS hierarchy test is skipped.
+
+## Before opening a pull request
+
+1. `cargo fmt --all`
+2. `cargo clippy --workspace --all-targets -- -D warnings`
+3. `cargo test --workspace`
+4. Add tests for behavior changes. Parsing code should get tests for malformed input too: everything on the wire is attacker-controlled.
+5. Cite the RFC section when implementing protocol behavior.
+6. Add an entry under *Unreleased* in `CHANGELOG.md` for user-visible changes.
+
+## Code guidelines
+
+- No `unsafe` (enforced by the workspace lints).
+- Never panic on network input. Return an error and let the server answer `FORMERR` or `SERVFAIL`.
+- Treat anything learned from upstream servers as untrusted. Keep the bailiwick and DNSSEC checks in the resolver path.
+- Keep names in normalized form (see `oakdns_proto::name`) and compare them label-wise with the helpers there.
+
+## Reporting security issues
+
+Please don't open public issues for vulnerabilities. See [SECURITY.md](SECURITY.md).

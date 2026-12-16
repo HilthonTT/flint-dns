@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="assets/banner.svg" alt="oakdns: DNS, rooted in trust" width="100%">
+  <img src="assets/brand/banner.png" alt="oakdns: DNS, rooted in trust" width="820">
 </p>
 
 <p align="center">

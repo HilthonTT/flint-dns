@@ -9,7 +9,6 @@ edition = "2024"
 rust-version = "1.88"
 license = "MIT"
 repository = "https://github.com/HilthonTT/federation"
-homepage = "https://github.com/HilthonTT/federation"
 authors = ["HilthonTT"]
 
 [workspace.dependencies]

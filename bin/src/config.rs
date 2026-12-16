@@ -32,12 +32,12 @@ pub struct ServerSection {
     pub max_concurrent_queries: usize,
     pub max_tcp_connections: usize,
     pub tcp_idle_timeout_secs: u64,
-    /// DNS-over-TLS addresses (needs [tls]).
+    /// DNS-over-TLS addresses (needs the `[tls]` section).
     pub dot_listen: Vec<SocketAddr>,
-    /// DNS-over-HTTPS addresses (needs [tls]).
+    /// DNS-over-HTTPS addresses (needs the `[tls]` section).
     pub doh_listen: Vec<SocketAddr>,
     pub doh_path: String,
-    /// DNS-over-QUIC addresses (needs [tls]).
+    /// DNS-over-QUIC addresses (needs the `[tls]` section).
     pub doq_listen: Vec<SocketAddr>,
     /// Prometheus `/metrics` and `/health` over plain HTTP.
     pub metrics_listen: Option<SocketAddr>,

@@ -305,11 +305,15 @@ def star_sticker(cx: float, cy: float, r: float) -> str:
     p = star(cx, cy, r)
     return "\n".join(
         [
-            f'<path d="{p}" fill="{SHADOW}" stroke="{SHADOW}" stroke-width="30" stroke-linejoin="round" '
-            'transform="translate(5 9)"/>',
+            (
+                f'<path d="{p}" fill="{SHADOW}" stroke="{SHADOW}" stroke-width="30" stroke-linejoin="round" '
+                'transform="translate(5 9)"/>'
+            ),
             f'<path d="{p}" fill="{STICKER}" stroke="{STICKER}" stroke-width="30" stroke-linejoin="round"/>',
-            f'<path d="{p}" fill="{DEPTH}" stroke="{DEPTH}" stroke-width="8" stroke-linejoin="round" '
-            'transform="translate(0 5)"/>',
+            (
+                f'<path d="{p}" fill="{DEPTH}" stroke="{DEPTH}" stroke-width="8" stroke-linejoin="round" '
+                'transform="translate(0 5)"/>'
+            ),
             f'<path d="{p}" fill="{FILL}" stroke="{LINE}" stroke-width="8" stroke-linejoin="round"/>',
         ]
     )
@@ -321,15 +325,19 @@ def leaf_sticker(cx: float, cy: float, s: float, rot: float) -> str:
     j = 'stroke-linejoin="round"'
     return "\n".join(
         [
-            f'<g transform="translate(5 9) {t}"><path d="{OAK_LEAF}" fill="{SHADOW}" stroke="{SHADOW}" '
-            f'stroke-width="{30 / s:.0f}" {j}/></g>',
-            f'<g transform="{t}"><path d="{OAK_LEAF}" fill="{STICKER}" stroke="{STICKER}" '
-            f'stroke-width="{30 / s:.0f}" {j}/>'
-            f'<path d="{OAK_LEAF}" fill="{LEAF_LINE}" stroke="{LEAF_LINE}" stroke-width="{8 / s:.0f}" {j} '
-            f'transform="translate(0 {5 / s:.0f})"/>'
-            f'<path d="{OAK_LEAF}" fill="{LEAF}" stroke="{LEAF_LINE}" stroke-width="{8 / s:.0f}" {j}/>'
-            f'<path d="M0 -46 V64" fill="none" stroke="{LEAF_LINE}" stroke-width="{6 / s:.0f}" '
-            'stroke-linecap="round"/></g>',
+            (
+                f'<g transform="translate(5 9) {t}"><path d="{OAK_LEAF}" fill="{SHADOW}" stroke="{SHADOW}" '
+                f'stroke-width="{30 / s:.0f}" {j}/></g>'
+            ),
+            (
+                f'<g transform="{t}"><path d="{OAK_LEAF}" fill="{STICKER}" stroke="{STICKER}" '
+                f'stroke-width="{30 / s:.0f}" {j}/>'
+                f'<path d="{OAK_LEAF}" fill="{LEAF_LINE}" stroke="{LEAF_LINE}" stroke-width="{8 / s:.0f}" {j} '
+                f'transform="translate(0 {5 / s:.0f})"/>'
+                f'<path d="{OAK_LEAF}" fill="{LEAF}" stroke="{LEAF_LINE}" stroke-width="{8 / s:.0f}" {j}/>'
+                f'<path d="M0 -46 V64" fill="none" stroke="{LEAF_LINE}" stroke-width="{6 / s:.0f}" '
+                'stroke-linecap="round"/></g>'
+            ),
         ]
     )
 

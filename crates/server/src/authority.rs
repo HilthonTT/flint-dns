@@ -423,7 +423,10 @@ impl Zone {
         } else {
             // Empty non-terminal in an NSEC zone: the covering NSEC proves it.
             ans.authorities.extend(self.nsec_covering(owner));
-            ans.authorities.extend(self.nsec3_matching(owner));
+            // A name without its own NSEC3 (an opted-out delegation, asked
+            // for its DS): closest provable encloser proof, whose next-closer
+            // NSEC3 has the opt-out bit (RFC 5155 section 7.2.4).
+            self.nsec3_closest_encloser_proof(owner, &mut ans.authorities);
         }
     }
 

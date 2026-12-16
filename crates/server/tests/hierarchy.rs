@@ -3,7 +3,7 @@
 //!
 //! ```text
 //! .               127.0.0.2  signed (test trust anchor)
-//! └─ test.        127.0.0.3  signed
+//! └─ test.        127.0.0.3  signed with NSEC3 and opt-out
 //!    ├─ example.test.   127.0.0.4  signed, secure delegation
 //!    ├─ insecure.test.  127.0.0.5  unsigned, provably insecure delegation
 //!    ├─ broken.test.    127.0.0.6  signed, but DS in parent doesn't match
@@ -16,7 +16,7 @@ use std::net::{IpAddr, SocketAddr};
 use std::sync::Arc;
 use std::time::Duration;
 
-use oakdns_proto::dnssec::sign::{SigningKey, sign_zone};
+use oakdns_proto::dnssec::sign::{Denial, SigningKey, sign_zone_with};
 use oakdns_proto::dnssec::{Security, now};
 use oakdns_proto::message::MAX_MESSAGE_LEN;
 use oakdns_proto::{Edns, Message, RData, Rcode, Record, RecordType, zonefile};
@@ -47,6 +47,15 @@ fn zone(origin: &str, text: &str, keys: Option<&Keys>) -> Zone {
     zone_with_injected(origin, text, keys, vec![])
 }
 
+fn zone_nsec3(origin: &str, text: &str, keys: &Keys) -> Zone {
+    let denial = Denial::Nsec3 {
+        iterations: 0,
+        salt: vec![],
+        opt_out: true,
+    };
+    build_zone(origin, text, Some(keys), vec![], &denial)
+}
+
 /// Like `zone`, but adds `injected` records after signing, simulating an
 /// attacker who inserts (or strips the signatures of) individual RRsets.
 fn zone_with_injected(
@@ -55,15 +64,26 @@ fn zone_with_injected(
     keys: Option<&Keys>,
     injected: Vec<Record>,
 ) -> Zone {
+    build_zone(origin, text, keys, injected, &Denial::Nsec)
+}
+
+fn build_zone(
+    origin: &str,
+    text: &str,
+    keys: Option<&Keys>,
+    injected: Vec<Record>,
+    denial: &Denial,
+) -> Zone {
     let mut records = zonefile::parse(&format!("$TTL 3600\n{text}"), origin, origin).unwrap();
     if let Some(k) = keys {
-        records = sign_zone(
+        records = sign_zone_with(
             origin,
             records,
             &k.ksk,
             &k.zsk,
             now() - 3600,
             now() + 86_400,
+            denial,
         )
         .unwrap();
     }
@@ -179,7 +199,7 @@ async fn build_world() -> World {
         ),
         Some(&root_keys),
     );
-    let tld = zone(
+    let tld = zone_nsec3(
         "test",
         &format!(
             "@ SOA ns.test. hostmaster.test. 1 1800 900 604800 300\n\
@@ -203,7 +223,7 @@ async fn build_world() -> World {
             unrelated.ds_line("broken.test"),
             stripped_keys.ds_line("stripped.test"),
         ),
-        Some(&test_keys),
+        &test_keys,
     );
     let big_txt = (0..12)
         .map(|i| format!("\"chunk {i} {}\"", "x".repeat(180)))
@@ -348,6 +368,18 @@ async fn resolves_and_validates_a_private_hierarchy() {
 
     let nx = r.resolve("nope.example.test", RecordType::A).await.unwrap();
     assert_eq!((nx.rcode, nx.security), (Rcode::NXDOMAIN, Security::Secure));
+
+    // test. uses NSEC3: hashed denial and opt-out insecure delegations.
+    let nx3 = r.resolve("nope.test", RecordType::A).await.unwrap();
+    assert_eq!(
+        (nx3.rcode, nx3.security),
+        (Rcode::NXDOMAIN, Security::Secure)
+    );
+    let nodata3 = r.resolve("ns.test", RecordType::AAAA).await.unwrap();
+    assert_eq!(
+        (nodata3.rcode, nodata3.security, nodata3.answers.len()),
+        (Rcode::NOERROR, Security::Secure, 0)
+    );
 
     let nodata = r
         .resolve("www.example.test", RecordType::AAAA)

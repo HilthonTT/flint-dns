@@ -8,9 +8,9 @@ use std::process::ExitCode;
 use std::sync::Arc;
 
 use clap::{Parser, Subcommand};
-use data_encoding::BASE64;
+use data_encoding::{BASE64, HEXLOWER_PERMISSIVE};
 use oakdns_proto::dnssec::now;
-use oakdns_proto::dnssec::sign::{SigningKey, sign_zone};
+use oakdns_proto::dnssec::sign::{Denial, SigningKey, sign_zone_with};
 use oakdns_proto::{RData, Record, name, zonefile};
 use oakdns_resolver::Resolver;
 use oakdns_server::{Acl, Handler, RateLimiter, Server, Zone, ZoneManager, load_zones};
@@ -51,6 +51,18 @@ enum Command {
         /// Signature validity in days.
         #[arg(long, default_value_t = 30)]
         validity_days: u32,
+        /// Use NSEC3 (hashed names) instead of NSEC for denial of existence.
+        #[arg(long)]
+        nsec3: bool,
+        /// Extra NSEC3 hash iterations (RFC 9276 recommends 0).
+        #[arg(long, default_value_t = 0, requires = "nsec3")]
+        nsec3_iterations: u16,
+        /// NSEC3 salt in hex (RFC 9276 recommends none).
+        #[arg(long, default_value = "", requires = "nsec3")]
+        nsec3_salt: String,
+        /// NSEC3 opt-out: leave unsigned delegations out of the chain.
+        #[arg(long, requires = "nsec3")]
+        opt_out: bool,
     },
 }
 
@@ -73,7 +85,13 @@ fn main() -> ExitCode {
             keys,
             out,
             validity_days,
-        }) => sign_zone_command(&origin, &zone, &keys, &out, validity_days),
+            nsec3,
+            nsec3_iterations,
+            nsec3_salt,
+            opt_out,
+        }) => denial_mode(nsec3, nsec3_iterations, &nsec3_salt, opt_out).and_then(|denial| {
+            sign_zone_command(&origin, &zone, &keys, &out, validity_days, &denial)
+        }),
         None => run_server(cli.config.as_deref(), cli.check),
     };
     match result {
@@ -213,12 +231,27 @@ fn write_private(path: &Path, contents: &str) -> Result<(), String> {
     Ok(())
 }
 
+fn denial_mode(nsec3: bool, iterations: u16, salt: &str, opt_out: bool) -> Result<Denial, String> {
+    if !nsec3 {
+        return Ok(Denial::Nsec);
+    }
+    let salt = HEXLOWER_PERMISSIVE
+        .decode(salt.trim_start_matches('-').as_bytes())
+        .map_err(|e| format!("--nsec3-salt: {e}"))?;
+    Ok(Denial::Nsec3 {
+        iterations,
+        salt,
+        opt_out,
+    })
+}
+
 fn sign_zone_command(
     origin: &str,
     zone: &Path,
     keys: &Path,
     out: &Path,
     validity_days: u32,
+    denial: &Denial,
 ) -> Result<(), String> {
     let origin = name::normalize(origin).map_err(|e| e.to_string())?;
     let text = std::fs::read_to_string(zone).map_err(|e| format!("{}: {e}", zone.display()))?;
@@ -237,7 +270,7 @@ fn sign_zone_command(
 
     let inception = now().wrapping_sub(3600);
     let expiration = now().wrapping_add(validity_days.saturating_mul(86_400));
-    let signed = sign_zone(&origin, records, &ksk, &zsk, inception, expiration)
+    let signed = sign_zone_with(&origin, records, &ksk, &zsk, inception, expiration, denial)
         .map_err(|e| e.to_string())?;
     Zone::new(&origin, signed.clone())?;
 

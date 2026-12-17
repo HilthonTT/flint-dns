@@ -8,8 +8,8 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use bytes::Bytes;
-use flintdns_proto::Rcode;
-use flintdns_proto::dnssec::Security;
+use imperialdns_proto::Rcode;
+use imperialdns_proto::dnssec::Security;
 use http_body_util::Full;
 use hyper::body::Incoming;
 use hyper::header::CONTENT_TYPE;
@@ -138,15 +138,15 @@ impl Text {
     fn family(&mut self, name: &str, kind: &str, help: &str) {
         let _ = writeln!(
             self.0,
-            "# HELP flintdns_{name} {help}\n# TYPE flintdns_{name} {kind}"
+            "# HELP imperialdns_{name} {help}\n# TYPE imperialdns_{name} {kind}"
         );
     }
 
     fn sample(&mut self, name: &str, labels: &str, value: u64) {
         if labels.is_empty() {
-            let _ = writeln!(self.0, "flintdns_{name} {value}");
+            let _ = writeln!(self.0, "imperialdns_{name} {value}");
         } else {
-            let _ = writeln!(self.0, "flintdns_{name}{{{labels}}} {value}");
+            let _ = writeln!(self.0, "imperialdns_{name}{{{labels}}} {value}");
         }
     }
 

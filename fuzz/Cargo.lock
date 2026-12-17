@@ -121,17 +121,17 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "4bdf85a5bc8b49a7a104626cda0d7687a65acf630529b5486b88f92a0d1160c1"
 
 [[package]]
-name = "flintdns-fuzz"
+name = "imperialdns-fuzz"
 version = "0.0.0"
 dependencies = [
- "flintdns-proto",
- "flintdns-server",
+ "imperialdns-proto",
+ "imperialdns-server",
  "libfuzzer-sys",
  "tokio",
 ]
 
 [[package]]
-name = "flintdns-proto"
+name = "imperialdns-proto"
 version = "0.2.0"
 dependencies = [
  "data-encoding",
@@ -140,11 +140,11 @@ dependencies = [
 ]
 
 [[package]]
-name = "flintdns-resolver"
+name = "imperialdns-resolver"
 version = "0.2.0"
 dependencies = [
  "bytes",
- "flintdns-proto",
+ "imperialdns-proto",
  "http-body-util",
  "hyper",
  "hyper-util",
@@ -158,13 +158,13 @@ dependencies = [
 ]
 
 [[package]]
-name = "flintdns-server"
+name = "imperialdns-server"
 version = "0.2.0"
 dependencies = [
  "bytes",
  "data-encoding",
- "flintdns-proto",
- "flintdns-resolver",
+ "imperialdns-proto",
+ "imperialdns-resolver",
  "http-body-util",
  "hyper",
  "hyper-util",

@@ -7,9 +7,9 @@ use std::time::Duration;
 
 use bytes::Bytes;
 use data_encoding::BASE64URL_NOPAD;
-use flintdns_proto::message::MAX_MESSAGE_LEN;
-use flintdns_proto::{Message, RData, RecordType, zonefile};
-use flintdns_server::{Acl, CertStore, Handler, Server, ServerConfig, Zone, ZoneSet};
+use imperialdns_proto::message::MAX_MESSAGE_LEN;
+use imperialdns_proto::{Message, RData, RecordType, zonefile};
+use imperialdns_server::{Acl, CertStore, Handler, Server, ServerConfig, Zone, ZoneSet};
 use http_body_util::{BodyExt, Full};
 use hyper_util::rt::{TokioExecutor, TokioIo};
 use rustls_pki_types::{CertificateDer, ServerName};
@@ -278,7 +278,7 @@ async fn dns_over_quic() {
 
 #[tokio::test]
 async fn forwards_over_tls_and_https() {
-    use flintdns_resolver::{Protocol, Resolver, ResolverConfig, Upstream};
+    use imperialdns_resolver::{Protocol, Resolver, ResolverConfig, Upstream};
 
     let dir = tempfile::tempdir().unwrap();
     let tls = write_cert(dir.path());
@@ -329,7 +329,7 @@ async fn forwards_over_tls_and_https() {
             .collect();
         for task in tasks {
             let answer = task.await.unwrap().unwrap();
-            assert_eq!(answer.rcode, flintdns_proto::Rcode::NXDOMAIN);
+            assert_eq!(answer.rcode, imperialdns_proto::Rcode::NXDOMAIN);
         }
     }
 

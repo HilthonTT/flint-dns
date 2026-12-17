@@ -7,9 +7,9 @@ use std::pin::Pin;
 use std::sync::{Arc, Mutex, OnceLock, Weak};
 use std::time::{Duration, Instant};
 
-use flintdns_proto::dnssec::{Security, anchors};
-use flintdns_proto::rdata::Ds;
-use flintdns_proto::{
+use imperialdns_proto::dnssec::{Security, anchors};
+use imperialdns_proto::rdata::Ds;
+use imperialdns_proto::{
     Error, ExtendedError, Message, RData, Rcode, Record, RecordType, Result, name,
 };
 use rand::seq::SliceRandom;

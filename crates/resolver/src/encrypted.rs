@@ -12,8 +12,8 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use bytes::Bytes;
-use flintdns_proto::message::MAX_MESSAGE_LEN;
-use flintdns_proto::{Error, Message, Result};
+use imperialdns_proto::message::MAX_MESSAGE_LEN;
+use imperialdns_proto::{Error, Message, Result};
 use http_body_util::{BodyExt, Full, Limited};
 use hyper::client::conn::http2::SendRequest;
 use hyper_util::rt::{TokioExecutor, TokioIo};

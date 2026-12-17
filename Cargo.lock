@@ -315,74 +315,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "4bdf85a5bc8b49a7a104626cda0d7687a65acf630529b5486b88f92a0d1160c1"
 
 [[package]]
-name = "flintdns"
-version = "0.2.0"
-dependencies = [
- "clap",
- "data-encoding",
- "flintdns-proto",
- "flintdns-resolver",
- "flintdns-server",
- "rustls-pki-types",
- "serde",
- "tempfile",
- "tokio",
- "toml",
- "tracing",
- "tracing-subscriber",
-]
-
-[[package]]
-name = "flintdns-proto"
-version = "0.2.0"
-dependencies = [
- "data-encoding",
- "ring",
- "thiserror",
-]
-
-[[package]]
-name = "flintdns-resolver"
-version = "0.2.0"
-dependencies = [
- "bytes",
- "flintdns-proto",
- "http-body-util",
- "hyper",
- "hyper-util",
- "rand",
- "rustls",
- "rustls-native-certs",
- "rustls-pki-types",
- "tokio",
- "tokio-rustls",
- "tracing",
- "tracing-subscriber",
-]
-
-[[package]]
-name = "flintdns-server"
-version = "0.2.0"
-dependencies = [
- "bytes",
- "data-encoding",
- "flintdns-proto",
- "flintdns-resolver",
- "http-body-util",
- "hyper",
- "hyper-util",
- "quinn",
- "rand",
- "rcgen",
- "rustls",
- "rustls-pki-types",
- "tempfile",
- "tokio",
- "tokio-rustls",
- "tracing",
-]
-
-[[package]]
 name = "fnv"
 version = "1.0.7"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -564,6 +496,74 @@ dependencies = [
  "hyper",
  "pin-project-lite",
  "tokio",
+]
+
+[[package]]
+name = "imperialdns"
+version = "0.2.0"
+dependencies = [
+ "clap",
+ "data-encoding",
+ "imperialdns-proto",
+ "imperialdns-resolver",
+ "imperialdns-server",
+ "rustls-pki-types",
+ "serde",
+ "tempfile",
+ "tokio",
+ "toml",
+ "tracing",
+ "tracing-subscriber",
+]
+
+[[package]]
+name = "imperialdns-proto"
+version = "0.2.0"
+dependencies = [
+ "data-encoding",
+ "ring",
+ "thiserror",
+]
+
+[[package]]
+name = "imperialdns-resolver"
+version = "0.2.0"
+dependencies = [
+ "bytes",
+ "http-body-util",
+ "hyper",
+ "hyper-util",
+ "imperialdns-proto",
+ "rand",
+ "rustls",
+ "rustls-native-certs",
+ "rustls-pki-types",
+ "tokio",
+ "tokio-rustls",
+ "tracing",
+ "tracing-subscriber",
+]
+
+[[package]]
+name = "imperialdns-server"
+version = "0.2.0"
+dependencies = [
+ "bytes",
+ "data-encoding",
+ "http-body-util",
+ "hyper",
+ "hyper-util",
+ "imperialdns-proto",
+ "imperialdns-resolver",
+ "quinn",
+ "rand",
+ "rcgen",
+ "rustls",
+ "rustls-pki-types",
+ "tempfile",
+ "tokio",
+ "tokio-rustls",
+ "tracing",
 ]
 
 [[package]]

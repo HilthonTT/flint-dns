@@ -1,5 +1,5 @@
 [package]
-name = "flintdns"
+name = "imperialdns"
 description = "A concurrent, caching, DNSSEC-validating recursive resolver and authoritative DNS server"
 version.workspace = true
 edition.workspace = true
@@ -12,13 +12,13 @@ keywords = ["dns", "dnssec", "resolver", "nameserver", "server"]
 categories = ["network-programming", "command-line-utilities"]
 
 [[bin]]
-name = "flintdns"
+name = "imperialdns"
 path = "src/main.rs"
 
 [dependencies]
-flintdns-proto.workspace = true
-flintdns-resolver.workspace = true
-flintdns-server.workspace = true
+imperialdns-proto.workspace = true
+imperialdns-resolver.workspace = true
+imperialdns-server.workspace = true
 clap.workspace = true
 data-encoding.workspace = true
 rustls-pki-types.workspace = true

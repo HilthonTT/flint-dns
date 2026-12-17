@@ -19,7 +19,7 @@ body:
     id: config
     attributes:
       label: Configuration
-      description: The relevant parts of your `flintdns.toml` (remove anything private).
+      description: The relevant parts of your `imperialdns.toml` (remove anything private).
       render: toml
   - type: textarea
     id: logs
@@ -31,7 +31,7 @@ body:
     id: version
     attributes:
       label: Version
-      description: Output of `flintdns --version`
+      description: Output of `imperialdns --version`
     validations:
       required: true
   - type: input

@@ -6,8 +6,8 @@
 use std::net::{IpAddr, Ipv4Addr};
 use std::sync::{Arc, OnceLock};
 
-use flintdns_proto::{Message, zonefile};
-use flintdns_server::{Acl, Handler, Transport, Zone, ZoneSet};
+use imperialdns_proto::{Message, zonefile};
+use imperialdns_server::{Acl, Handler, Transport, Zone, ZoneSet};
 use libfuzzer_sys::fuzz_target;
 
 const ZONE: &str = include_str!("../../config/zones/example.internal.zone");

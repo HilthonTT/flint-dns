@@ -1,5 +1,5 @@
-//! The flintdns DNS server: authoritative zones, recursion via
-//! [`flintdns_resolver`], and concurrent UDP/TCP transports.
+//! The imperialdns DNS server: authoritative zones, recursion via
+//! [`imperialdns_resolver`], and concurrent UDP/TCP transports.
 
 pub mod acl;
 pub mod authority;

@@ -18,13 +18,13 @@ use std::net::{IpAddr, SocketAddr};
 use std::sync::Arc;
 use std::time::Duration;
 
-use flintdns_proto::dnssec::sign::{Denial, SigningKey, sign_zone_with};
-use flintdns_proto::dnssec::{Security, now};
-use flintdns_proto::message::MAX_MESSAGE_LEN;
-use flintdns_proto::{Edns, ExtendedError, Message, RData, Rcode, Record, RecordType, zonefile};
-use flintdns_resolver::Answer;
-use flintdns_resolver::{Resolver, ResolverConfig};
-use flintdns_server::{Acl, Handler, Server, ServerConfig, Zone, ZoneSet};
+use imperialdns_proto::dnssec::sign::{Denial, SigningKey, sign_zone_with};
+use imperialdns_proto::dnssec::{Security, now};
+use imperialdns_proto::message::MAX_MESSAGE_LEN;
+use imperialdns_proto::{Edns, ExtendedError, Message, RData, Rcode, Record, RecordType, zonefile};
+use imperialdns_resolver::Answer;
+use imperialdns_resolver::{Resolver, ResolverConfig};
+use imperialdns_server::{Acl, Handler, Server, ServerConfig, Zone, ZoneSet};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpStream, UdpSocket};
 
@@ -185,7 +185,7 @@ async fn serve_proof_stripper(addr: SocketAddr, upstream: SocketAddr) {
                 continue;
             };
             let Ok(mut resp) =
-                flintdns_resolver::client::udp_exchange(upstream, &query, Duration::from_secs(1))
+                imperialdns_resolver::client::udp_exchange(upstream, &query, Duration::from_secs(1))
                     .await
             else {
                 continue;
@@ -227,7 +227,7 @@ async fn serve_logging_proxy(
             seen.lock().unwrap().push((q.name.clone(), q.qtype));
             let socket = socket.clone();
             tokio::spawn(async move {
-                if let Ok(resp) = flintdns_resolver::client::udp_exchange(
+                if let Ok(resp) = imperialdns_resolver::client::udp_exchange(
                     upstream,
                     &query,
                     Duration::from_secs(1),
@@ -249,7 +249,7 @@ struct World {
     recursive: SocketAddr,
     example_server: SocketAddr,
     port: u16,
-    root_anchor: flintdns_proto::rdata::Ds,
+    root_anchor: imperialdns_proto::rdata::Ds,
 }
 
 async fn build_world() -> World {

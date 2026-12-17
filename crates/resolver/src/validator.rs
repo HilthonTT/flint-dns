@@ -6,9 +6,9 @@
 
 use std::time::{Duration, Instant};
 
-use flintdns_proto::dnssec::{Security, crypto, denial, now, verify};
-use flintdns_proto::rdata::{Dnskey, Ds, Rrsig};
-use flintdns_proto::{ExtendedError, RData, Rcode, Record, RecordType, name};
+use imperialdns_proto::dnssec::{Security, crypto, denial, now, verify};
+use imperialdns_proto::rdata::{Dnskey, Ds, Rrsig};
+use imperialdns_proto::{ExtendedError, RData, Rcode, Record, RecordType, name};
 
 use crate::recursor::{Ctx, Resolver};
 

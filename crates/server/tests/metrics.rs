@@ -4,10 +4,10 @@ use std::net::SocketAddr;
 use std::sync::Arc;
 use std::time::Duration;
 
-use flintdns_proto::message::MAX_MESSAGE_LEN;
-use flintdns_proto::{Message, RecordType, zonefile};
-use flintdns_resolver::client::{tcp_exchange, udp_exchange};
-use flintdns_server::{
+use imperialdns_proto::message::MAX_MESSAGE_LEN;
+use imperialdns_proto::{Message, RecordType, zonefile};
+use imperialdns_resolver::client::{tcp_exchange, udp_exchange};
+use imperialdns_server::{
     Acl, Handler, RateLimitConfig, RateLimiter, Server, ServerConfig, Zone, ZoneSet,
 };
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -98,21 +98,21 @@ async fn metrics_endpoint_counts_queries() {
         head.to_lowercase()
             .contains("content-type: text/plain; version=0.0.4")
     );
-    assert_eq!(value(&body, "flintdns_queries_total{transport=\"udp\"}"), 6);
-    assert_eq!(value(&body, "flintdns_queries_total{transport=\"tcp\"}"), 3);
+    assert_eq!(value(&body, "imperialdns_queries_total{transport=\"udp\"}"), 6);
+    assert_eq!(value(&body, "imperialdns_queries_total{transport=\"tcp\"}"), 3);
     assert_eq!(
-        value(&body, "flintdns_responses_total{rcode=\"NXDOMAIN\"}"),
+        value(&body, "imperialdns_responses_total{rcode=\"NXDOMAIN\"}"),
         1
     );
     assert_eq!(
-        value(&body, "flintdns_zone_transfers_total{result=\"refused\"}"),
+        value(&body, "imperialdns_zone_transfers_total{result=\"refused\"}"),
         1
     );
-    assert!(value(&body, "flintdns_rate_limited_total{action=\"drop\"}") >= 3);
-    assert_eq!(value(&body, "flintdns_zones"), 1);
-    assert!(body.contains("# TYPE flintdns_queries_total counter"));
+    assert!(value(&body, "imperialdns_rate_limited_total{action=\"drop\"}") >= 3);
+    assert_eq!(value(&body, "imperialdns_zones"), 1);
+    assert!(body.contains("# TYPE imperialdns_queries_total counter"));
     assert!(
-        !body.contains("flintdns_cache_entries"),
+        !body.contains("imperialdns_cache_entries"),
         "no resolver, no resolver metrics"
     );
 

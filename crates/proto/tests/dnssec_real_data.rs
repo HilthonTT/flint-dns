@@ -1,9 +1,9 @@
 //! DNSSEC verification against real, captured root zone data.
 
-use flintdns_proto::dnssec::{anchors, crypto, verify};
-use flintdns_proto::rdata::{Dnskey, RData, Rrsig};
-use flintdns_proto::time::parse_timestamp;
-use flintdns_proto::{Record, RecordType, zonefile};
+use imperialdns_proto::dnssec::{anchors, crypto, verify};
+use imperialdns_proto::rdata::{Dnskey, RData, Rrsig};
+use imperialdns_proto::time::parse_timestamp;
+use imperialdns_proto::{Record, RecordType, zonefile};
 
 fn load(path: &str) -> Vec<Record> {
     let text = std::fs::read_to_string(path).unwrap();

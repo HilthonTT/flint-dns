@@ -11,8 +11,8 @@ use std::collections::{BTreeMap, HashMap};
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
-use flintdns_proto::dnssec::{Security, denial};
-use flintdns_proto::{RData, Rcode, Record, RecordType, name};
+use imperialdns_proto::dnssec::{Security, denial};
+use imperialdns_proto::{RData, Rcode, Record, RecordType, name};
 
 use crate::cache::CachedAnswer;
 
@@ -264,7 +264,7 @@ fn common_suffix(a: &str, b: &str) -> String {
 
 #[cfg(test)]
 mod tests {
-    use flintdns_proto::rdata::Soa;
+    use imperialdns_proto::rdata::Soa;
 
     use super::*;
 

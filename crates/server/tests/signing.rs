@@ -4,11 +4,11 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use flintdns_proto::dnssec::sign::{Denial, sign_zone_with};
-use flintdns_proto::dnssec::{now, verify};
-use flintdns_proto::{Record, RecordType, zonefile};
-use flintdns_server::signing::{self, SigningConfig};
-use flintdns_server::{
+use imperialdns_proto::dnssec::sign::{Denial, sign_zone_with};
+use imperialdns_proto::dnssec::{now, verify};
+use imperialdns_proto::{Record, RecordType, zonefile};
+use imperialdns_server::signing::{self, SigningConfig};
+use imperialdns_server::{
     Acl, Handler, Zone, ZoneConfig, ZoneManager, ZoneSet, ZoneSource, load_zones,
 };
 

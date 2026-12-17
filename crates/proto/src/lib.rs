@@ -1,4 +1,4 @@
-//! DNS wire protocol and DNSSEC primitives for flintdns.
+//! DNS wire protocol and DNSSEC primitives for imperialdns.
 //!
 //! Names are kept in normalized presentation form throughout (see [`name`]).
 

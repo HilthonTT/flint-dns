@@ -4,9 +4,9 @@ use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use flintdns_proto::dnssec::sign::Denial;
-use flintdns_resolver::{CacheConfig, ROOT_HINTS, ResolverConfig, Upstream};
-use flintdns_server::{Acl, RateLimitConfig, ServerConfig, SigningConfig, ZoneConfig, ZoneSource};
+use imperialdns_proto::dnssec::sign::Denial;
+use imperialdns_resolver::{CacheConfig, ROOT_HINTS, ResolverConfig, Upstream};
+use imperialdns_server::{Acl, RateLimitConfig, ServerConfig, SigningConfig, ZoneConfig, ZoneSource};
 use rustls_pki_types::CertificateDer;
 use rustls_pki_types::pem::PemObject;
 use serde::Deserialize;
@@ -311,7 +311,7 @@ impl Config {
                     }
                 };
                 Ok(ZoneConfig {
-                    origin: flintdns_proto::name::normalize(&z.origin)
+                    origin: imperialdns_proto::name::normalize(&z.origin)
                         .map_err(|e| format!("{what}: {e}"))?,
                     source,
                     allow_transfer: Acl::parse(&z.allow_transfer)
@@ -453,7 +453,7 @@ mod tests {
 
     #[test]
     fn example_config_parses() {
-        let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../config/flintdns.toml");
+        let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../config/imperialdns.toml");
         let config = Config::load(&path).unwrap();
         assert!(config.recursion.enabled);
         assert!(!config.zones.is_empty());

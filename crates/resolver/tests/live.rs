@@ -1,9 +1,9 @@
 //! Resolution against the real internet. Run with:
-//! `cargo test -p flintdns-resolver --test live -- --ignored --nocapture`
+//! `cargo test -p imperialdns-resolver --test live -- --ignored --nocapture`
 
-use flintdns_proto::dnssec::Security;
-use flintdns_proto::{Rcode, RecordType};
-use flintdns_resolver::{Resolver, ResolverConfig, Upstream};
+use imperialdns_proto::dnssec::Security;
+use imperialdns_proto::{Rcode, RecordType};
+use imperialdns_resolver::{Resolver, ResolverConfig, Upstream};
 
 async fn check(r: &Resolver, name: &str, qtype: RecordType) -> (Rcode, Security, usize) {
     let a = r

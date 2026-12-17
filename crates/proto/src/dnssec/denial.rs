@@ -60,9 +60,55 @@ fn bitmap_denies(types: &[RecordType], qtype: RecordType) -> bool {
     !types.contains(&qtype) && !types.contains(&RecordType::CNAME)
 }
 
-/// NSEC proof that `qname` exists but has no `qtype` records.
+/// Whether an NSEC/NSEC3 matching `qname` with this type bitmap may prove
+/// that `qtype` is absent there (RFC 6840 section 4.4). The parent side of
+/// a zone cut (NS without SOA) is only authoritative for DS, and a child
+/// apex (SOA) says nothing about the DS records held by its parent.
+fn nodata_bitmap_usable(types: &[RecordType], qname: &str, qtype: RecordType) -> bool {
+    let has = |t| types.contains(&t);
+    if has(RecordType::NS) && !has(RecordType::SOA) && qtype != RecordType::DS {
+        return false;
+    }
+    if qtype == RecordType::DS && has(RecordType::SOA) && !qname.is_empty() {
+        return false;
+    }
+    bitmap_denies(types, qtype)
+}
+
+/// True when the NSEC/NSEC3 at `owner` sits at a delegation (NS without
+/// SOA) or a DNAME that is a strict ancestor of `name`: such a record comes
+/// from a zone that is not authoritative below that point, so it can't
+/// prove anything about `name` (RFC 6840 section 4.1, RFC 5155 section 8.3).
+fn is_ancestor_cut(owner: &str, types: &[RecordType], name: &str) -> bool {
+    let has = |t| types.contains(&t);
+    owner != name
+        && name::is_subdomain(name, owner)
+        && ((has(RecordType::NS) && !has(RecordType::SOA)) || has(RecordType::DNAME))
+}
+
+/// True when the NSEC (owner, next) proves that `name` does not exist: the
+/// interval covers it, `name` is not an empty non-terminal above `next`,
+/// and the NSEC is authoritative for `name`.
+fn nsec_denies(owner: &str, next: &str, types: &[RecordType], name: &str) -> bool {
+    nsec_covers(owner, next, name)
+        && !(next != name && name::is_subdomain(next, name))
+        && !is_ancestor_cut(owner, types, name)
+}
+
+/// NSEC proof that `qname` exists but has no `qtype` records. An empty
+/// non-terminal has no NSEC of its own; it is proven by the NSEC whose
+/// interval covers it and whose next name lies below it (RFC 4035 section
+/// 3.1.3.2, RFC 7129 section 3.2).
 pub fn nsec_nodata(records: &[Record], qname: &str, qtype: RecordType) -> bool {
-    nsecs(records).any(|(owner, _, types)| owner == qname && bitmap_denies(types, qtype))
+    nsecs(records).any(|(owner, next, types)| {
+        if owner == qname {
+            return nodata_bitmap_usable(types, qname, qtype);
+        }
+        nsec_covers(owner, next, qname)
+            && next != qname
+            && name::is_subdomain(next, qname)
+            && !is_ancestor_cut(owner, types, qname)
+    })
 }
 
 /// A bitmap describing an unsigned delegation point: NS present, no DS,
@@ -77,7 +123,8 @@ fn is_insecure_delegation(types: &[RecordType]) -> bool {
 
 /// NSEC proof that `qname` does not exist and no wildcard could match it.
 pub fn nsec_nxdomain(records: &[Record], qname: &str) -> bool {
-    let Some((owner, next, _)) = nsecs(records).find(|(o, n, _)| nsec_covers(o, n, qname)) else {
+    let Some((owner, next, _)) = nsecs(records).find(|(o, n, t)| nsec_denies(o, n, t, qname))
+    else {
         return false;
     };
     let ce_a = common_ancestor(qname, owner);
@@ -88,7 +135,7 @@ pub fn nsec_nxdomain(records: &[Record], qname: &str) -> bool {
         ce_b
     };
     let wildcard = name::join("*", &closest_encloser);
-    nsecs(records).any(|(o, n, _)| o == wildcard || nsec_covers(o, n, &wildcard))
+    nsecs(records).any(|(o, n, t)| nsec_denies(o, n, t, &wildcard))
         && !nsecs(records).any(|(o, _, _)| o == wildcard)
 }
 
@@ -147,7 +194,9 @@ pub fn nsec3_covers(rec: &Record, n: &Nsec3, name: &str) -> bool {
 
 /// NSEC3 proof that `qname` exists without `qtype` records.
 pub fn nsec3_nodata(records: &[Record], qname: &str, qtype: RecordType) -> bool {
-    nsec3s(records).any(|(rec, n)| nsec3_matches(rec, n, qname) && bitmap_denies(&n.types, qtype))
+    nsec3s(records).any(|(rec, n)| {
+        nsec3_matches(rec, n, qname) && nodata_bitmap_usable(&n.types, qname, qtype)
+    })
 }
 
 /// Closest-encloser proof (RFC 5155 section 8.3). Returns the closest
@@ -162,7 +211,12 @@ fn closest_encloser<'a>(
         if !name::is_subdomain(candidate, zone) {
             break;
         }
-        if nsec3s(records).any(|(r, n)| nsec3_matches(r, n, candidate)) {
+        if let Some((_, n)) = nsec3s(records).find(|(r, n)| nsec3_matches(r, n, candidate)) {
+            // A closest encloser at a delegation or DNAME belongs to a zone
+            // that is not authoritative for the names below it.
+            if is_ancestor_cut(candidate, &n.types, qname) {
+                return None;
+            }
             let next_closer = &ancestors[i - 1];
             let cover = nsec3s(records).find(|(r, n)| nsec3_covers(r, n, next_closer))?;
             return Some((candidate.clone(), cover.1));
@@ -189,15 +243,19 @@ pub fn wildcard_answer_proven(records: &[Record], owner: &str, sig_labels: u8) -
     if labels >= name::label_count(owner) {
         return false;
     }
+    // The wildcard at the closest encloser applied only if the next closer
+    // name doesn't exist; merely covering `owner` would also accept a
+    // forged expansion below a name that does exist.
     let next_closer = name::suffix(owner, labels + 1);
-    nsecs(records).any(|(o, n, _)| nsec_covers(o, n, owner))
+    nsecs(records).any(|(o, n, t)| nsec_denies(o, n, t, &next_closer))
         || nsec3s(records).any(|(rec, n)| nsec3_covers(rec, n, &next_closer))
 }
 
 /// NSEC proof of a NODATA answer synthesized from a wildcard: `qname`
 /// doesn't exist, and the wildcard at its closest encloser lacks `qtype`.
 pub fn nsec_wildcard_nodata(records: &[Record], qname: &str, qtype: RecordType) -> bool {
-    let Some((owner, next, _)) = nsecs(records).find(|(o, n, _)| nsec_covers(o, n, qname)) else {
+    let Some((owner, next, _)) = nsecs(records).find(|(o, n, t)| nsec_denies(o, n, t, qname))
+    else {
         return false;
     };
     let ce_a = common_ancestor(qname, owner);
@@ -328,6 +386,59 @@ mod tests {
                 types: types.to_vec(),
             },
         )
+    }
+
+    #[test]
+    fn delegation_nsec_proves_nothing_below_the_cut() {
+        let cut = nsec(
+            "child.example",
+            "d.example",
+            &[RecordType::NS, RecordType::RRSIG, RecordType::NSEC],
+        );
+        let proof = vec![cut.clone()];
+        assert!(!nsec_nxdomain(&proof, "www.child.example"));
+        // Nor "no data" for anything but DS at the cut itself.
+        assert!(!nsec_nodata(&proof, "child.example", RecordType::A));
+        assert!(nsec_nodata(&proof, "child.example", RecordType::DS));
+
+        // The child's apex NSEC can't deny the parent-side DS.
+        let apex = vec![nsec(
+            "child.example",
+            "a.child.example",
+            &[RecordType::SOA, RecordType::NS, RecordType::DNSKEY],
+        )];
+        assert!(!nsec_nodata(&apex, "child.example", RecordType::DS));
+        assert!(nsec_nodata(&apex, "child.example", RecordType::A));
+    }
+
+    #[test]
+    fn empty_non_terminal_nodata() {
+        // Zone: example, a.b.example; b.example is an empty non-terminal.
+        let proof = vec![nsec(
+            "example",
+            "a.b.example",
+            &[RecordType::SOA, RecordType::NS],
+        )];
+        assert!(nsec_nodata(&proof, "b.example", RecordType::A));
+        // ...which is not proof that it doesn't exist.
+        assert!(!nsec_nxdomain(&proof, "b.example"));
+        assert!(!nsec_nodata(&proof, "c.example", RecordType::A));
+    }
+
+    #[test]
+    fn wildcard_answer_below_an_existing_name_is_rejected() {
+        // Zone: example, *.example, b.example, c.example.
+        let proof = vec![nsec("b.example", "c.example", &[RecordType::A])];
+        // a.b.example can't be an expansion of *.example: b.example exists.
+        assert!(!wildcard_answer_proven(&proof, "a.b.example", 1));
+    }
+
+    #[test]
+    fn rrsig_labels_ignores_only_a_leftmost_wildcard() {
+        use crate::dnssec::verify::rrsig_labels;
+        assert_eq!(rrsig_labels("*.example.test"), 2);
+        assert_eq!(rrsig_labels("a.*.example.test"), 4);
+        assert_eq!(rrsig_labels(""), 0);
     }
 
     #[test]

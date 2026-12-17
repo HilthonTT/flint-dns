@@ -7,6 +7,14 @@ use crate::record::Record;
 use crate::time::serial_le;
 use crate::wire::Writer;
 
+/// The RRSIG labels value for `owner` (RFC 4034 section 3.1.3): its label
+/// count, not counting a leftmost `*` label. A `*` anywhere else is an
+/// ordinary label.
+pub fn rrsig_labels(owner: &str) -> usize {
+    let labels = name::split(owner);
+    labels.len() - usize::from(labels.first() == Some(&"*"))
+}
+
 /// Checks that `sig` is a valid, current signature by `key` over `rrset`
 /// (all records sharing one owner, type and class).
 pub fn verify_rrset(rrset: &[Record], sig: &Rrsig, key: &Dnskey, now: u32) -> Result<(), String> {
@@ -24,7 +32,7 @@ pub fn verify_rrset(rrset: &[Record], sig: &Rrsig, key: &Dnskey, now: u32) -> Re
     if !name::is_subdomain(owner, &sig.signer_name) {
         return Err("signer is not an ancestor of the owner".into());
     }
-    let owner_labels = name::split(owner).iter().filter(|l| **l != "*").count();
+    let owner_labels = rrsig_labels(owner);
     if sig.labels as usize > owner_labels {
         return Err("RRSIG labels field exceeds owner label count".into());
     }

@@ -81,7 +81,7 @@ impl SigningKey {
         expiration: u32,
     ) -> Result<Record> {
         let owner = &rrset[0].name;
-        let labels = name::split(owner).iter().filter(|l| **l != "*").count() as u8;
+        let labels = super::verify::rrsig_labels(owner) as u8;
         let mut sig = Rrsig {
             type_covered: rrset[0].rtype(),
             algorithm: ALGORITHM,

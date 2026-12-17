@@ -11,11 +11,13 @@ use flintdns_proto::dnssec::{Security, anchors};
 use flintdns_proto::rdata::Ds;
 use flintdns_proto::{Error, Message, RData, Rcode, Record, RecordType, Result, name};
 use rand::seq::SliceRandom;
+use tokio::task::JoinSet;
 
 use crate::aggressive::NsecCache;
 use crate::cache::{Cache, CacheConfig, CachedAnswer};
 use crate::client::{self, QueryOptions};
 use crate::lru::Lru;
+use crate::servers::ServerStats;
 use crate::stats::{Counters, Stats};
 use crate::validator::ZoneTrust;
 
@@ -28,6 +30,8 @@ const MAX_DEPTH: u32 = 16;
 const MAX_REFERRALS: usize = 30;
 const MAX_CNAME_CHAIN: usize = 12;
 const SERVERS_PER_STEP: usize = 4;
+/// Queries to different servers in flight at once for one question.
+const MAX_PARALLEL: usize = 3;
 const MAX_DELEGATIONS: usize = 10_000;
 
 /// IANA root server addresses (<https://www.iana.org/domains/root/servers>).
@@ -149,6 +153,8 @@ pub struct Resolver {
     /// Resolutions in progress, shared by concurrent identical requests.
     inflight: InFlightMap,
     delegations: Mutex<Lru<String, Delegation>>,
+    /// Round-trip times and failures of upstream servers.
+    servers: ServerStats,
     pub(crate) trust: Mutex<Lru<String, (ZoneTrust, Instant)>>,
     pub(crate) anchors: Vec<Ds>,
 }
@@ -162,6 +168,7 @@ impl Resolver {
             counters: Counters::default(),
             config,
             delegations: Mutex::new(Lru::new(MAX_DELEGATIONS)),
+            servers: ServerStats::default(),
             trust: Mutex::new(Lru::new(crate::validator::MAX_TRUST_ENTRIES)),
             anchors: anchors::root_anchors(),
         }
@@ -298,6 +305,10 @@ impl Resolver {
         self.iterate(qname, qtype, depth, ctx).await
     }
 
+    /// Asks `servers`, best first by round-trip time, until one gives a
+    /// usable answer. When a server is slow to answer, the next one is asked
+    /// in parallel (up to `MAX_PARALLEL` at once) and the first good reply
+    /// wins.
     async fn query_servers(
         &self,
         servers: &[SocketAddr],
@@ -306,8 +317,7 @@ impl Resolver {
         recursion_desired: bool,
         ctx: &mut Ctx,
     ) -> Result<Message> {
-        let mut order = servers.to_vec();
-        order.shuffle(&mut rand::rng());
+        let order = self.servers.order(servers);
         let limit = if recursion_desired {
             order.len()
         } else {
@@ -321,30 +331,95 @@ impl Resolver {
             timeout: self.config.query_timeout,
         };
 
+        let mut next = order.into_iter().take(limit).peekable();
+        let mut set: JoinSet<(SocketAddr, Duration, Result<Message>)> = JoinSet::new();
+        let mut started: Vec<(SocketAddr, Instant)> = Vec::new();
         let mut last_err = Error::Resolve("no name servers to ask".into());
-        for server in order.into_iter().take(limit) {
-            ctx.queries += 1;
-            if ctx.queries > self.config.max_queries_per_request {
-                return Err(Error::Resolve("query budget exhausted".into()));
+        loop {
+            if set.is_empty() {
+                let Some(server) = next.next() else {
+                    return Err(last_err);
+                };
+                self.start_query(&mut set, &mut started, server, qname, qtype, opts, ctx)?;
             }
-            Counters::bump(&self.counters.upstream_queries);
-            match client::query(server, qname, qtype, opts).await {
+            let hedge = match (started.last(), next.peek()) {
+                (Some(&(last, _)), Some(_)) if set.len() < MAX_PARALLEL => {
+                    Some(self.servers.hedge_delay(last, opts.timeout))
+                }
+                _ => None,
+            };
+            let done = tokio::select! {
+                done = set.join_next() => done,
+                _ = tokio::time::sleep(hedge.unwrap_or_default()), if hedge.is_some() => {
+                    let server = next.next().expect("peeked");
+                    tracing::debug!(%server, "upstream slow, asking another server in parallel");
+                    Counters::bump(&self.counters.upstream_hedged);
+                    self.start_query(&mut set, &mut started, server, qname, qtype, opts, ctx)?;
+                    continue;
+                }
+            };
+            let Some(done) = done else { continue };
+            let (server, rtt, result) = match done {
+                Ok(done) => done,
+                Err(e) => {
+                    last_err = Error::Resolve(format!("upstream query task failed: {e}"));
+                    continue;
+                }
+            };
+            started.retain(|&(s, _)| s != server);
+            match result {
                 Ok(resp) if matches!(resp.rcode(), Rcode::NOERROR | Rcode::NXDOMAIN) => {
+                    self.servers.success(server, rtt);
+                    // The servers still running were slower than this one.
+                    for (other, since) in started {
+                        self.servers.outrun(other, since.elapsed());
+                    }
                     return Ok(resp);
                 }
                 Ok(resp) => {
                     Counters::bump(&self.counters.upstream_failures);
+                    self.servers.failure(server, rtt);
                     tracing::debug!(%server, rcode = %resp.rcode(), "upstream error");
                     last_err = Error::Resolve(format!("{server} answered {}", resp.rcode()));
                 }
                 Err(e) => {
                     Counters::bump(&self.counters.upstream_failures);
+                    self.servers.failure(server, rtt);
                     tracing::debug!(%server, error = %e, "upstream query failed");
                     last_err = e;
                 }
             }
+            // A failure moves on to the next server at once.
+            if let Some(server) = next.next() {
+                self.start_query(&mut set, &mut started, server, qname, qtype, opts, ctx)?;
+            }
         }
-        Err(last_err)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn start_query(
+        &self,
+        set: &mut JoinSet<(SocketAddr, Duration, Result<Message>)>,
+        started: &mut Vec<(SocketAddr, Instant)>,
+        server: SocketAddr,
+        qname: &str,
+        qtype: RecordType,
+        opts: QueryOptions,
+        ctx: &mut Ctx,
+    ) -> Result<()> {
+        ctx.queries += 1;
+        if ctx.queries > self.config.max_queries_per_request {
+            return Err(Error::Resolve("query budget exhausted".into()));
+        }
+        Counters::bump(&self.counters.upstream_queries);
+        let qname = qname.to_string();
+        started.push((server, Instant::now()));
+        set.spawn(async move {
+            let start = Instant::now();
+            let result = client::query(server, &qname, qtype, opts).await;
+            (server, start.elapsed(), result)
+        });
+        Ok(())
     }
 
     /// Walks down the delegation tree from the closest known zone cut.
@@ -807,6 +882,96 @@ mod tests {
         );
         assert!(a.is_ok() && b.is_ok());
         assert_eq!(count.load(std::sync::atomic::Ordering::SeqCst), 3);
+    }
+
+    /// A forwarder that answers at once.
+    async fn fast_forwarder() -> SocketAddr {
+        let socket = tokio::net::UdpSocket::bind("127.0.0.1:0").await.unwrap();
+        let addr = socket.local_addr().unwrap();
+        tokio::spawn(async move {
+            let mut buf = vec![0u8; 2048];
+            loop {
+                let Ok((len, peer)) = socket.recv_from(&mut buf).await else {
+                    continue;
+                };
+                let Ok(query) = Message::from_bytes(&buf[..len]) else {
+                    continue;
+                };
+                let mut resp = Message::response_to(&query);
+                resp.header.recursion_available = true;
+                let q = &query.questions[0];
+                resp.answers.push(Record::new(
+                    q.name.clone(),
+                    300,
+                    RData::A(Ipv4Addr::LOCALHOST),
+                ));
+                let _ = socket.send_to(&resp.to_bytes(4096).unwrap(), peer).await;
+            }
+        });
+        addr
+    }
+
+    #[tokio::test]
+    async fn learns_to_avoid_a_dead_server() {
+        // Bound but never read: queries to it time out.
+        let dead = tokio::net::UdpSocket::bind("127.0.0.1:0").await.unwrap();
+        let resolver = Resolver::new(ResolverConfig {
+            forwarders: vec![dead.local_addr().unwrap(), fast_forwarder().await],
+            dnssec_validation: false,
+            ..ResolverConfig::default()
+        });
+        let mut slow = 0;
+        for i in 0..20 {
+            let start = Instant::now();
+            let answer = resolver.resolve(&format!("n{i}.test"), RecordType::A).await;
+            assert!(answer.is_ok());
+            let took = start.elapsed();
+            assert!(
+                took < Duration::from_millis(1000),
+                "query {i} took {took:?}"
+            );
+            if took > Duration::from_millis(100) {
+                slow += 1;
+            }
+        }
+        // Asking the dead server first costs one hedge delay, once: after
+        // that its measured round trip keeps it behind the live server.
+        assert!(slow <= 1, "{slow} slow queries");
+        assert!(resolver.stats().upstream_hedged <= 1);
+    }
+
+    #[tokio::test]
+    async fn a_failing_server_moves_on_at_once() {
+        // Answers every query with REFUSED.
+        let socket = tokio::net::UdpSocket::bind("127.0.0.1:0").await.unwrap();
+        let refusing = socket.local_addr().unwrap();
+        tokio::spawn(async move {
+            let mut buf = vec![0u8; 2048];
+            while let Ok((len, peer)) = socket.recv_from(&mut buf).await {
+                let Ok(query) = Message::from_bytes(&buf[..len]) else {
+                    continue;
+                };
+                let mut resp = Message::response_to(&query);
+                resp.set_rcode(Rcode::REFUSED);
+                let _ = socket.send_to(&resp.to_bytes(4096).unwrap(), peer).await;
+            }
+        });
+        let resolver = Resolver::new(ResolverConfig {
+            forwarders: vec![refusing, fast_forwarder().await],
+            dnssec_validation: false,
+            ..ResolverConfig::default()
+        });
+        for i in 0..5 {
+            let start = Instant::now();
+            assert!(
+                resolver
+                    .resolve(&format!("r{i}.test"), RecordType::A)
+                    .await
+                    .is_ok()
+            );
+            assert!(start.elapsed() < Duration::from_millis(200));
+        }
+        assert_eq!(resolver.stats().upstream_hedged, 0);
     }
 
     #[tokio::test]

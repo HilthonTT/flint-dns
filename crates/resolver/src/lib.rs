@@ -9,6 +9,7 @@ pub mod cache;
 pub mod client;
 mod lru;
 mod recursor;
+mod servers;
 mod stats;
 mod validator;
 

@@ -23,6 +23,7 @@ All notable changes to this project are documented here. The format follows
 - Fuzz targets (`fuzz/`) for the message parser, zone file parser, names and the request handler, with a smoke run in CI.
 
 ### Changed
+- Upstream servers are chosen by smoothed round-trip time instead of at random. Servers that keep failing are held back with exponential backoff, and when a server is slow to answer the next one is asked in parallel (at most three at once). The `flintdns_upstream_hedged_queries_total` metric counts those parallel queries.
 - The answer cache is split into 16 independently locked shards that each evict their least recently used answer. Previously one lock covered the whole cache, and a full cache sorted every entry while holding it.
 - The delegation and zone-trust caches evict their least recently used entries when full instead of being emptied, so a flood of lookups in random zones can no longer flush them.
 

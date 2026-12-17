@@ -100,7 +100,6 @@ impl<K: Hash + Eq + Clone, V> Lru<K, V> {
     }
 
     /// Looks up an entry without changing its position.
-    #[cfg(test)]
     pub(crate) fn peek<Q>(&self, key: &Q) -> Option<&V>
     where
         K: Borrow<Q>,

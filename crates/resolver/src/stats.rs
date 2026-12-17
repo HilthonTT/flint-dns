@@ -10,6 +10,7 @@ pub(crate) struct Counters {
     pub(crate) nsec_synthesized: AtomicU64,
     pub(crate) upstream_queries: AtomicU64,
     pub(crate) upstream_failures: AtomicU64,
+    pub(crate) upstream_hedged: AtomicU64,
 }
 
 impl Counters {
@@ -26,6 +27,7 @@ impl Counters {
             nsec_synthesized: get(&self.nsec_synthesized),
             upstream_queries: get(&self.upstream_queries),
             upstream_failures: get(&self.upstream_failures),
+            upstream_hedged: get(&self.upstream_hedged),
             cache_entries: 0,
         }
     }
@@ -46,6 +48,8 @@ pub struct Stats {
     pub upstream_queries: u64,
     /// Upstream queries that failed (timeouts, errors, bad replies).
     pub upstream_failures: u64,
+    /// Upstream queries sent in parallel because an earlier server was slow.
+    pub upstream_hedged: u64,
     /// Answers currently cached.
     pub cache_entries: u64,
 }

@@ -308,6 +308,12 @@ pub fn render(handler: &Handler) -> String {
             "result=\"failed\"",
             s.upstream_failures,
         );
+        t.one(
+            "upstream_hedged_queries_total",
+            "counter",
+            "Upstream queries sent in parallel because the server asked first was slow.",
+            s.upstream_hedged,
+        );
     }
     t.0
 }

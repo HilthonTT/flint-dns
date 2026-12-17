@@ -138,7 +138,14 @@ impl NsecCache {
     pub(crate) fn lookup(&self, qname: &str, qtype: RecordType) -> Option<CachedAnswer> {
         let now = Instant::now();
         let zones = self.zones.lock().expect("nsec cache lock");
-        let (zone, proofs) = name::ancestors(qname)
+        // DS records live in the parent zone: a child's own NSECs (its apex
+        // NSEC in particular) say nothing about them (RFC 4035 section 5.4).
+        let search_from = if qtype == RecordType::DS {
+            name::parent(qname)?
+        } else {
+            qname.to_string()
+        };
+        let (zone, proofs) = name::ancestors(&search_from)
             .into_iter()
             .find_map(|z| zones.get_key_value(&z))?;
         if proofs.soa_expires <= now {
@@ -168,6 +175,7 @@ impl NsecCache {
             if span.types.contains(&qtype)
                 || span.types.contains(&RecordType::CNAME)
                 || (delegation && qtype != RecordType::DS)
+                || (qtype == RecordType::DS && span.types.contains(&RecordType::SOA))
                 || qtype == RecordType::ANY
             {
                 return None;
@@ -350,6 +358,16 @@ mod tests {
             cache.lookup("a.example", RecordType::A).is_none(),
             "the type exists"
         );
+    }
+
+    #[test]
+    fn never_denies_ds_with_the_child_apex_nsec() {
+        let cache = primed();
+        // The apex NSEC of "example" lacks DS, but DS for "example" lives in
+        // the parent zone, which this cache has no proofs for.
+        assert!(cache.lookup("example", RecordType::DS).is_none());
+        // The parent-side NSEC at an unsigned delegation does deny it.
+        assert!(cache.lookup("sub.example", RecordType::DS).is_some());
     }
 
     #[test]

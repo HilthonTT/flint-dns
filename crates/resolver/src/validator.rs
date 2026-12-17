@@ -22,6 +22,8 @@ pub(crate) enum ZoneTrust {
 const INSECURE_TTL: Duration = Duration::from_secs(3600);
 const BOGUS_TTL: Duration = Duration::from_secs(60);
 const FAILURE_TTL: Duration = Duration::from_secs(10);
+/// Upper bound on cached zone-trust entries.
+const MAX_TRUST_ENTRIES: usize = 10_000;
 
 /// Distinct (owner, type) pairs of non-RRSIG records, in order.
 fn rrsets(records: &[Record]) -> Vec<(String, RecordType)> {
@@ -181,7 +183,21 @@ impl Resolver {
             } else {
                 owner.clone()
             };
-            let zone = self.zone_of(&lookup, zone_hint, depth, ctx).await;
+            let mut zone = self.zone_of(&lookup, zone_hint, depth, ctx).await;
+            // The hint names the zone whose servers answered, but they may
+            // also serve a child zone below it (no referral happens then). An
+            // unsigned answer under a secure hint gets a second chance with
+            // the zone found by an SOA lookup, which a provably insecure
+            // child zone passes and a stripped signed answer does not.
+            if zone_hint.is_some()
+                && lookup != zone
+                && matches!(
+                    self.zone_trust(&zone, depth, ctx).await,
+                    ZoneTrust::Secure(_)
+                )
+            {
+                zone = self.zone_of(&lookup, None, depth, ctx).await;
+            }
             let security = match self.zone_trust(&zone, depth, ctx).await {
                 ZoneTrust::Insecure => Security::Insecure,
                 ZoneTrust::Secure(_) if sigs.is_empty() => {
@@ -212,7 +228,7 @@ impl Resolver {
                             Ok(()) => {
                                 // RRSIG labels exclude a leading "*"; fewer
                                 // labels than that means an expansion.
-                                let own = name::split(owner).iter().filter(|l| **l != "*").count();
+                                let own = verify::rrsig_labels(owner);
                                 let wildcard = (sig.labels as usize) < own;
                                 return (Security::Secure, wildcard.then_some(sig.labels));
                             }
@@ -329,10 +345,17 @@ impl Resolver {
         }
         let (trust, ttl) = self.compute_trust(zone, depth, ctx).await;
         tracing::debug!(zone = %name::fqdn(zone), trust = ?std::mem::discriminant(&trust), "zone trust");
-        self.trust
-            .lock()
-            .expect("trust lock")
-            .insert(zone.to_string(), (trust.clone(), Instant::now() + ttl));
+        let mut map = self.trust.lock().expect("trust lock");
+        // Zone names come from upstream data (signer names, SOA owners), so
+        // bound the map the same way as the delegation cache.
+        if map.len() >= MAX_TRUST_ENTRIES && !map.contains_key(zone) {
+            let now = Instant::now();
+            map.retain(|_, (_, expires)| *expires > now);
+            if map.len() >= MAX_TRUST_ENTRIES {
+                map.clear();
+            }
+        }
+        map.insert(zone.to_string(), (trust.clone(), Instant::now() + ttl));
         trust
     }
 

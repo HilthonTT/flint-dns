@@ -117,6 +117,28 @@ struct Delegation {
 }
 
 type InFlight = tokio::sync::OnceCell<std::result::Result<Answer, String>>;
+type InFlightMap = Mutex<HashMap<(String, RecordType), Arc<InFlight>>>;
+
+struct InflightGuard<'a> {
+    map: &'a InFlightMap,
+    key: (String, RecordType),
+    cell: Arc<InFlight>,
+}
+
+impl Drop for InflightGuard<'_> {
+    fn drop(&mut self) {
+        let mut map = self.map.lock().unwrap_or_else(|e| e.into_inner());
+        // References: the map's, this guard's and one per other waiter.
+        let last_waiter = Arc::strong_count(&self.cell) <= 2;
+        if map
+            .get(&self.key)
+            .is_some_and(|c| Arc::ptr_eq(c, &self.cell))
+            && (self.cell.initialized() || last_waiter)
+        {
+            map.remove(&self.key);
+        }
+    }
+}
 
 pub struct Resolver {
     pub(crate) config: ResolverConfig,
@@ -124,7 +146,7 @@ pub struct Resolver {
     nsec_cache: NsecCache,
     counters: Counters,
     /// Resolutions in progress, shared by concurrent identical requests.
-    inflight: Mutex<HashMap<(String, RecordType), Arc<InFlight>>>,
+    inflight: InFlightMap,
     delegations: Mutex<HashMap<String, Delegation>>,
     pub(crate) trust: Mutex<HashMap<String, (ZoneTrust, Instant)>>,
     pub(crate) anchors: Vec<Ds>,
@@ -194,8 +216,15 @@ impl Resolver {
             }
             inflight.entry(key.clone()).or_default().clone()
         };
-        // If the task doing the work is cancelled (its client went away),
-        // one of the waiters takes over.
+        // Removes the entry once the result is in, or when the last caller
+        // waiting on it goes away (a cancelled request must not leave an
+        // orphaned entry behind). If the task doing the work is cancelled
+        // while others wait, one of the waiters takes over.
+        let _guard = InflightGuard {
+            map: &self.inflight,
+            key,
+            cell: cell.clone(),
+        };
         let result = cell
             .get_or_init(|| async {
                 let mut ctx = Ctx { queries: 0 };
@@ -205,12 +234,6 @@ impl Resolver {
             })
             .await
             .clone();
-        {
-            let mut inflight = self.inflight.lock().expect("inflight lock");
-            if inflight.get(&key).is_some_and(|c| Arc::ptr_eq(c, &cell)) {
-                inflight.remove(&key);
-            }
-        }
         result.map_err(Error::Resolve)
     }
 

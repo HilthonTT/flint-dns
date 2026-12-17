@@ -1,24 +1,23 @@
-"""Generate flintdns's brand art: logo, mark and README banner.
+"""Generate imperialdns's brand art: logo, mark and README banner.
 
-The look is an inked manga sticker, the same build as its sister project otakrawl:
-bubbly charcoal letters on black with a halftone screentone and a gloss mark, a white keyline
-and a hard ink shadow, a katakana sound effect, and a scalloped badge holding a
-knapped flint with a keyhole, striking sparks. The banner is a manga panel with
-focus lines, halftone corners and two DNS delegation trees (root, TLDs, names;
-the lit knots are cached answers).
+The look is a subdued woven unit patch, all in greys: a round patch with a merrowed edge
+and a stitched rim lettered IMPERIUM NOMINUM ("the empire of names") over IMPERIAL DNS.
+A tall shield, pointed at both ends, breaks out through the rim and splits the lettering;
+it holds a temple front (pediment, four columns, steps), the authority names come from.
+The wordmark is widely tracked condensed capitals; the logo and the banner both set the
+patch beside the wordmark on a dark woven plate with a stitched border.
 
-The letters are real glyph outlines (Fredoka Bold for the Latin wordmark, M PLUS
-Rounded 1c Black for the katakana), so the SVGs need no fonts to display. Both
-fonts are under the SIL Open Font License and are not stored in the repo. Only the
-Python standard library is used, so the fonts must be static TrueType files; Google
-Fonts serves a static Fredoka Bold through its CSS API
-(https://fonts.googleapis.com/css2?family=Fredoka:wght@700 lists the .ttf):
+The letters are real glyph outlines from Oswald Bold, so the SVGs need no fonts to display.
+Oswald is under the SIL Open Font License and is not stored in the repo. Only the Python
+standard library is used, so the font must be a static TrueType file; Google Fonts serves
+one through its CSS API (https://fonts.googleapis.com/css2?family=Oswald:wght@700 lists
+the .ttf):
 
-    python scripts/brand.py --latin Fredoka-Bold.ttf --kana MPLUSRounded1c-Black.ttf --png
+    python scripts/brand.py --caps Oswald-Bold.ttf --png
 
 ``--png`` also renders PNGs through a headless Chromium-family browser
-(``--browser``, e.g. Chrome or Edge; on WSL a Windows ``chrome.exe`` works).
-ImageMagick's SVG renderer drops the banner's gradient and clip, so it is not used.
+(``--browser``, e.g. Chrome or Edge; on WSL a Windows ``msedge.exe`` works).
+ImageMagick's SVG renderer drops gradients, patterns, filters and clips, so it is not used.
 The banner PNG is then compressed with pngquant and optipng when they are installed.
 """
 
@@ -26,20 +25,19 @@ from __future__ import annotations
 
 import argparse
 import math
-import random
+import re
 import shutil
 import struct
 import subprocess
 from pathlib import Path
 
-# Charcoal letters on black, with ember sparks as the only warm accent.
-FILL, LINE, DEPTH, GLOSS = "#3a3d45", "#17181c", "#050506", "#ffffff"
-TONE = "#6a6f7a"
-INK, PAPER = "#0b0b0d", "#ffffff"
-SPARK, EMBER, EMBER_DEEP = "#ffd25e", "#f0781e", "#a3410f"
-STONE, STONE_LIGHT = "#8a8f99", "#c3c7cf"
-WORD, KANA = "flintdns", "フリントディーエヌエス"
-J = 'stroke-linejoin="round"'
+# Charcoal cloth and grey thread, nothing else.
+INK = "#0a0a0b"
+EDGE = "#1c1d1e"
+RIM = "#343536"
+BODY, BODY_DEEP = "#2a2b2c", "#1a1b1c"
+THREAD, THREAD_LIGHT, THREAD_DIM = "#a9aba7", "#c9cbc6", "#6c6e6b"
+TITLE = "imperialdns: imperium nominum, the empire of names"
 
 
 # ---- glyph outlines --------------------------------------------------------------
@@ -248,365 +246,221 @@ def span(glyphs: list[dict]) -> tuple[float, float, float, float]:
     )
 
 
-# ---- shared paint ----------------------------------------------------------------
-def defs() -> str:
-    """Screentone dots and the mask that fades them in towards the bottom of each shape."""
-    return (
-        "<defs>"
-        '<pattern id="tone" width="11" height="11" patternUnits="userSpaceOnUse" patternTransform="rotate(45)">'
-        f'<circle cx="5.5" cy="5.5" r="2.6" fill="{TONE}"/></pattern>'
-        '<linearGradient id="fade" x1="0" y1="0" x2="0" y2="1">'
-        '<stop offset="0.42" stop-color="#000"/><stop offset="1" stop-color="#fff"/></linearGradient>'
-        '<mask id="lower" maskContentUnits="objectBoundingBox">'
-        '<rect width="1" height="1" fill="url(#fade)"/></mask>'
-        "</defs>"
-    )
+def cap_height(font: Glyphs, size: float) -> float:
+    """Height of a capital H at ``size``, measured from the outline."""
+    _, y0, _, y1 = font.run("H", size, 0, 0)[0]["box"]
+    return y1 - y0
 
 
-def gloss(x: float, y: float, k: float, w: float, dot: float) -> str:
-    """The highlight every shape shares: a short curve and a dot under it."""
-    return (
-        f'<path d="M{x:.1f} {y + k:.1f} Q{x:.1f} {y:.1f} {x + k:.1f} {y - k * 0.35:.1f}" fill="none" '
-        f'stroke="{GLOSS}" stroke-width="{w:.1f}" stroke-linecap="round"/>'
-        f'<circle cx="{x - k * 0.05:.1f}" cy="{y + k * 1.55:.1f}" r="{dot:.1f}" fill="{GLOSS}"/>'
-    )
-
-
-def inked(
-    glyphs: list[dict],
-    moves: list[tuple[float, float]],
-    *,
-    line: float,
-    pad: float,
-    depth: float,
-    ink: float,
-    shadow: tuple[float, float] = (8, 12),
-    fill: str = FILL,
-    edge: str = LINE,
-    deep: str = DEPTH,
-    tone: bool = True,
-    shine: list[tuple[float, float]] | None = None,
-) -> str:
-    """Ink shadow and outline, a white keyline, then the letters with depth, screentone and shine.
-
-    ``shine`` places each glyph's highlight as a fraction of its box; None leaves it out.
-    """
-
-    def each(fmt: str, key: str = "d") -> str:
-        return "".join(
-            f'<g transform="translate(0 {dy}) rotate({r} {g["cx"]:.1f} {g["cy"]:.1f})">{fmt.format(d=g[key])}</g>'
-            for g, (r, dy) in zip(glyphs, moves)
-        )
-
-    # The ink and paper layers use only the outer contours, so counters stay
-    # solid behind the letter instead of filling with ink.
-    out = [
-        each(
-            f'<path d="{{d}}" fill="{INK}" stroke="{INK}" stroke-width="{line + pad + ink}" {J} '
-            f'transform="translate({shadow[0]} {shadow[1]})"/>',
-            "outer",
-        ),
-        each(f'<path d="{{d}}" fill="{INK}" stroke="{INK}" stroke-width="{line + pad + ink}" {J}/>', "outer"),
-        each(f'<path d="{{d}}" fill="{PAPER}" stroke="{PAPER}" stroke-width="{line + pad}" {J}/>', "outer"),
-        each(
-            f'<path d="{{d}}" fill="{deep}" stroke="{deep}" stroke-width="{line}" {J} transform="translate(0 {depth})"/>'
-            f'<path d="{{d}}" fill="{edge}" stroke="{edge}" stroke-width="{line}" {J}/>'
-            f'<path d="{{d}}" fill="{fill}"/>'
-            + ('<path d="{d}" fill="url(#tone)" mask="url(#lower)" opacity="0.55"/>' if tone else "")
-        ),
-    ]
-    if shine:
-        marks = []
-        for g, (r, dy), (fx, fy) in zip(glyphs, moves, shine):
-            x0, y0, x1, y1 = g["box"]
-            w, h = x1 - x0, y1 - y0
-            k = min(w, h) * 0.16
-            marks.append(
-                f'<g transform="translate(0 {dy}) rotate({r} {g["cx"]:.1f} {g["cy"]:.1f})">'
-                + gloss(x0 + w * fx, y0 + h * fy, k, max(5, line * 0.45), max(2.6, line * 0.24))
-                + "</g>"
-            )
-        out.append("".join(marks))
-    return "\n".join(out)
-
-
-def ticks(x: float, y: float, s: float) -> str:
-    """Three impact strokes, the way manga marks a sound going off."""
-    d = " ".join(
-        f"M{x - (a + 18) * s:.1f} {y + b * s:.1f} L{x - a * s:.1f} {y + c * s:.1f}"
-        for a, b, c in ((6, -22, -12), (8, 2, 2), (6, 26, 16))
-    )
-    return (
-        f'<path d="{d}" stroke="{INK}" stroke-width="{11 * s:.1f}" stroke-linecap="round"/>'
-        f'<path d="{d}" stroke="{PAPER}" stroke-width="{4.5 * s:.1f}" stroke-linecap="round"/>'
-    )
-
-
-# ---- shapes ------------------------------------------------------------------------
-def scallop(cx: float, cy: float, r: float, bumps: int = 14, amp: float | None = None, n: int = 280) -> str:
-    amp = r * 0.05 if amp is None else amp
-    pts = []
-    for i in range(n):
-        t = 2 * math.pi * i / n
-        rr = r + amp * math.cos(bumps * t)
-        pts.append(f"{cx + rr * math.cos(t):.1f},{cy + rr * math.sin(t):.1f}")
-    return "M" + " L".join(pts) + " Z"
-
-
-def star(cx: float, cy: float, r: float, inner: float = 0.5, rot: float = -90) -> str:
-    pts = []
-    for i in range(10):
-        rr = r if i % 2 == 0 else r * inner
-        t = math.radians(rot + 36 * i)
-        pts.append(f"{cx + rr * math.cos(t):.1f},{cy + rr * math.sin(t):.1f}")
-    return "M" + " L".join(pts) + " Z"
-
-
-def sparkle(cx: float, cy: float, r: float, rot: float = 0, waist: float = 0.12) -> str:
-    """A four-point spark: straight tips joined by curves that pinch in to ``waist``."""
-    t = math.radians(rot)
-    tips = [(cx + r * math.cos(t + i * math.pi / 2), cy + r * math.sin(t + i * math.pi / 2)) for i in range(4)]
-    d = f"M{tips[0][0]:.1f} {tips[0][1]:.1f}"
-    for i in range(4):
-        a = t + i * math.pi / 2 + math.pi / 4
-        nx, ny = tips[(i + 1) % 4]
-        d += f" Q{cx + r * waist * math.cos(a):.1f} {cy + r * waist * math.sin(a):.1f} {nx:.1f} {ny:.1f}"
-    return d + " Z"
-
-
-# A knapped flint, drawn around (0, 0) at about 136 units tall.
-FLINT = "M-4 -68 L30 -44 L46 -4 L36 38 L6 66 L-26 56 L-46 22 L-40 -24 Z"
-FACETS = "M-4 -68 L-8 -26 L-40 -24 M-8 -26 L14 -12 L46 -4 M14 -12 L10 30 L36 38 M10 30 L-20 24 L-46 22 M-20 24 L-26 56 M10 30 L6 66"
-
-
-def spark(cx: float, cy: float, r: float, rot: float = 0) -> str:
-    """A small inked spark, with no sticker backing."""
-    p = sparkle(cx, cy, r, rot)
-    return (
-        f'<path d="{p}" fill="{INK}" stroke="{INK}" stroke-width="{r * 0.32:.1f}" {J}/>'
-        f'<path d="{p}" fill="{SPARK}" stroke="{EMBER}" stroke-width="{r * 0.12:.1f}" {J}/>'
-    )
-
-
-def flint(cx: float, cy: float, s: float, rot: float = 0) -> str:
-    """A knapped flint with a keyhole, inked like the letters."""
-    return (
-        f'<g transform="translate({cx:.1f} {cy:.1f}) rotate({rot}) scale({s:.3f})" '
-        'stroke-linejoin="round" stroke-linecap="round">'
-        f'<path d="{FLINT}" fill="{INK}" stroke="{INK}" stroke-width="16" transform="translate(0 8)"/>'
-        f'<path d="{FLINT}" fill="{STONE}" stroke="{INK}" stroke-width="10"/>'
-        f'<path d="M-4 -68 L-8 -26 L-40 -24 Z" fill="{STONE_LIGHT}"/>'
-        f'<path d="M-8 -26 L14 -12 L46 -4 L30 -44 L-4 -68 Z" fill="{STONE_LIGHT}" opacity="0.55"/>'
-        f'<path d="{FACETS}" fill="none" stroke="{INK}" stroke-width="4" opacity="0.6"/>'
-        f'<path d="{FLINT}" fill="none" stroke="{INK}" stroke-width="10"/>'
-        + gloss(-30, -26, 18, 7, 3.6)
-        + f'<circle cx="4" cy="12" r="12" fill="{INK}"/>'
-        f'<path d="M-3 16 L11 16 L15 40 L-7 40 Z" fill="{INK}"/>'
-        "</g>"
-    )
-
-
-def badge(cx: float, cy: float, r: float, sticker: bool = True) -> str:
-    """Scalloped badge holding the keyhole flint, striking sparks: DNS, struck from trust."""
-    ring, inner = scallop(cx, cy, r), scallop(cx, cy, r * 0.8, amp=r * 0.04)
-    disc = scallop(cx, cy, r + 22, amp=0)
-    s = []
-    if sticker:
-        s += [
-            f'<path d="{disc}" fill="{INK}" stroke="{INK}" stroke-width="16" transform="translate(8 12)"/>',
-            f'<path d="{disc}" fill="{INK}" stroke="{INK}" stroke-width="16"/>',
-            f'<path d="{disc}" fill="{PAPER}"/>',
-        ]
-    k = r / 120
-    s += [
-        f'<path d="{ring}" fill="{DEPTH}" stroke="{DEPTH}" stroke-width="6" {J} transform="translate(0 9)"/>',
-        f'<path d="{ring}" fill="{LINE}" stroke="{LINE}" stroke-width="6" {J}/>',
-        f'<path d="{inner}" fill="{FILL}" stroke="{PAPER}" stroke-width="5" {J}/>',
-        f'<path d="{inner}" fill="url(#tone)" mask="url(#lower)" opacity="0.55"/>',
-        flint(cx - r * 0.14, cy + r * 0.06, k * 0.92, rot=-14),
-        spark(cx + r * 0.4, cy - r * 0.24, 24 * k, rot=8),
-        spark(cx + r * 0.48, cy + r * 0.24, 15 * k, rot=-10),
-        spark(cx + r * 0.14, cy - r * 0.5, 13 * k, rot=20),
-    ]
-    return "\n".join(s)
-
-
-def sticker(p: str, line: float = 8, keyline: float = 30, ink: float = 14) -> str:
-    """Any closed path in the sticker build: ink shadow and outline, white keyline, depth, face."""
-    return "\n".join(
-        [
-            f'<path d="{p}" fill="{INK}" stroke="{INK}" stroke-width="{keyline + ink}" {J} transform="translate(6 9)"/>',
-            f'<path d="{p}" fill="{INK}" stroke="{INK}" stroke-width="{keyline + ink}" {J}/>',
-            f'<path d="{p}" fill="{PAPER}" stroke="{PAPER}" stroke-width="{keyline}" {J}/>',
-            f'<path d="{p}" fill="{EMBER_DEEP}" stroke="{EMBER_DEEP}" stroke-width="{line}" {J} transform="translate(0 5)"/>',
-            f'<path d="{p}" fill="{SPARK}" stroke="{EMBER}" stroke-width="{line}" {J}/>',
-        ]
-    )
-
-
-# ---- output ------------------------------------------------------------------------
-def svg(w: float, h: float, body: str, title: str = "flintdns") -> str:
+def svg(w: float, h: float, body: str, title: str = "imperialdns") -> str:
     return (
         f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {w:.0f} {h:.0f}" '
         f'width="{w:.0f}" height="{h:.0f}" role="img" aria-label="{title}">\n{body}\n</svg>\n'
     )
 
 
-# ---- assets --------------------------------------------------------------------------
-# Where each letter's highlight goes, as a fraction of its box: the thin letters
-# get it on the stem, "f" and "t" below their hook and crossbar, "d" on its ascender.
-SHINE = {
-    "f": (0.3, 0.2),
-    "l": (0.32, 0.12),
-    "i": (0.3, 0.42),
-    "n": (0.16, 0.28),
-    "t": (0.3, 0.14),
-    "d": (0.74, 0.1),
-    "s": (0.2, 0.22),
-}
+# ---- shared paint ----------------------------------------------------------------
+def defs(p: str) -> str:
+    """Woven texture for a patch: fine diagonal threads, fabric grain and a soft sheen.
+    Ids are prefixed by ``p`` so several patches can share one document."""
+    return (
+        "<defs>"
+        f'<pattern id="{p}weave" width="6" height="6" patternUnits="userSpaceOnUse" patternTransform="rotate(35)">'
+        f'<rect width="6" height="3" fill="#ffffff" fill-opacity="0.035"/></pattern>'
+        f'<pattern id="{p}twill" width="5" height="5" patternUnits="userSpaceOnUse" patternTransform="rotate(-55)">'
+        f'<rect width="5" height="1.6" fill="#000000" fill-opacity="0.22"/></pattern>'
+        f'<filter id="{p}grain" x="0" y="0" width="100%" height="100%">'
+        '<feTurbulence type="fractalNoise" baseFrequency="0.9" numOctaves="2" seed="4"/>'
+        '<feColorMatrix values="0 0 0 0 1  0 0 0 0 1  0 0 0 0 1  0 0 0 0.16 0"/>'
+        '<feComposite in2="SourceGraphic" operator="in"/>'
+        "</filter>"
+        f'<radialGradient id="{p}sheen" cx="0.4" cy="0.32" r="0.75">'
+        '<stop offset="0" stop-color="#ffffff" stop-opacity="0.09"/>'
+        '<stop offset="0.7" stop-color="#ffffff" stop-opacity="0"/>'
+        '<stop offset="1" stop-color="#000000" stop-opacity="0.25"/></radialGradient>'
+        "</defs>"
+    )
 
 
-def wordmark(latin: Glyphs, kana: Glyphs) -> tuple[str, float, float]:
-    """The full logo: inked ``flintdns``, a katakana sound effect and the flint badge."""
-    letters = latin.run(WORD, 190, 70, 250, tracking=8)
-    moves = [(-4, 4), (3, -3), (-2, 3), (3, -4), (-3, 2), (2, -3), (-3, 3), (3, -2)]
-    x0, _, x1, _ = span(letters)
-    kanas = kana.run(KANA, 56, 0, 0, tracking=1)
-    kx = x0 + 120 - span(kanas)[0]
-    kanas = kana.run(KANA, 56, kx, 364, tracking=1)
-    kk0, ky0, kk1, ky1 = span(kanas)
-    kcx, kcy = (kk0 + kk1) / 2, (ky0 + ky1) / 2
-    W, H = x1 + 215, 430
-    body = "\n".join(
-        [
-            defs(),
-            inked(letters, moves, line=15, pad=30, depth=11, ink=16, shine=[SHINE[c] for c in WORD]),
-            f'<g transform="translate({kcx:.1f} {kcy:.1f}) skewX(-12) translate({-kcx:.1f} {-kcy:.1f})">'
-            + ticks(kk0 - 16, kcy, 1.0)
-            + inked(
-                kanas,
-                [(0, 0)] * len(kanas),
-                line=9,
-                pad=14,
-                depth=5,
-                ink=12,
-                shadow=(6, 8),
-                fill=FILL,
-                edge=LINE,
-                tone=False,
+def stitched(d: str, fill: str, *, edge: float = 3) -> str:
+    """A filled shape with twill on its thread and a dark edge, as satin stitch looks."""
+    return (
+        f'<path d="{d}" fill="{fill}" stroke="{INK}" stroke-opacity="0.55" stroke-width="{edge}" stroke-linejoin="round" paint-order="stroke"/>'
+    )
+
+
+def arc_text(font: Glyphs, text: str, size: float, cx: float, cy: float, r: float, *, top: bool,
+             at: float, tracking: float) -> str:
+    """Capitals around a circle, centred on the angle ``at`` (degrees clockwise from the top).
+    Top text reads clockwise with its baseline on ``r``; bottom text reads left to right with
+    its cap tops on ``r``. Returns path data, one subpath per letter, already placed."""
+    glyphs = font.run(text, size, 0, 0, tracking)
+    x0, _, x1, _ = span(glyphs)
+    mid = (x0 + x1) / 2
+    out = []
+    for g in glyphs:
+        if top:
+            a = at + math.degrees((g["cx"] - mid) / r)
+            dy = -r
+        else:
+            rb = r + cap_height(font, size)
+            a = at + math.degrees((mid - g["cx"]) / rb)
+            dy = rb
+        t = math.radians(a)
+        cos, sin = math.cos(t), math.sin(t)
+        # Rotate each outline point about the centre rather than nesting transforms, so the
+        # letters can be drawn as one stitched path.
+        def place(m: re.Match) -> str:
+            x, y = float(m.group(1)) - g["cx"], float(m.group(2)) + dy
+            return f"{cx + x * cos - y * sin:.1f} {cy + x * sin + y * cos:.1f}"
+
+        out.append(re.sub(r"(-?\d+\.?\d*) (-?\d+\.?\d*)", place, g["d"]))
+    return " ".join(out)
+
+
+# ---- the patch ---------------------------------------------------------------------
+# The device, on a 512 grid centred at (256, 256): a tall shield, pointed at both ends, that
+# breaks out through the rim at top and bottom and splits the lettering, holding a temple
+# front (pediment, four columns, steps): the authority the names come from.
+SHIELD = "M256 52 L382 178 L382 292 Q382 386 256 462 Q130 386 130 292 L130 178 Z"
+
+
+def temple() -> str:
+    pediment = "M170 196 L256 146 L342 196 Z"
+    tympanum = "M196 188 L256 160 L316 188 Z"
+    entablature = "M168 202 H344 V224 H168 Z"
+    columns = " ".join(
+        f"M{x - 13} 232 H{x + 13} V240 H{x + 9} V318 H{x + 13} V326 H{x - 13} V318 H{x - 9} V240 H{x - 13} Z"
+        for x in (190, 234, 278, 322)
+    )
+    steps = "M172 332 H340 V343 H172 Z M164 349 H348 V360 H164 Z M156 366 H356 V376 H156 Z"
+    flutes = " ".join(f"M{x + o} 244 V314" for x in (190, 234, 278, 322) for o in (-3, 3))
+    return (
+        stitched(pediment, THREAD)
+        + f'<path d="{tympanum}" fill="{BODY}"/>'
+        + f'<circle cx="256" cy="178" r="7" fill="{THREAD}"/>'
+        + stitched(entablature, THREAD)
+        + f'<path d="M176 213 H336" stroke="{THREAD_DIM}" stroke-width="3" stroke-dasharray="6 5"/>'
+        + stitched(columns, THREAD)
+        + f'<path d="{flutes}" stroke="{THREAD_DIM}" stroke-width="2"/>'
+        + stitched(steps, THREAD)
+    )
+
+
+def patch(caps: Glyphs, p: str, *, rim: bool = True) -> str:
+    """The round patch on a 512 grid. ``rim=False`` leaves out the lettering (small sizes)."""
+    c = 256
+    parts = [
+        defs(p),
+        f'<circle cx="{c}" cy="{c + 7}" r="248" fill="{INK}" fill-opacity="0.5"/>',  # drop shadow
+        f'<circle cx="{c}" cy="{c}" r="248" fill="{EDGE}"/>',  # merrowed border
+        f'<circle cx="{c}" cy="{c}" r="248" fill="url(#{p}twill)"/>',
+        f'<circle cx="{c}" cy="{c}" r="238" fill="{RIM}"/>',
+        f'<circle cx="{c}" cy="{c}" r="238" fill="url(#{p}weave)"/>',
+        f'<circle cx="{c}" cy="{c}" r="230" fill="none" stroke="{THREAD_DIM}" stroke-width="2.5" stroke-dasharray="7 5"/>',
+        f'<circle cx="{c}" cy="{c}" r="176" fill="{BODY}"/>',
+        f'<circle cx="{c}" cy="{c}" r="176" fill="url(#{p}weave)"/>',
+        f'<circle cx="{c}" cy="{c}" r="176" fill="none" stroke="{THREAD}" stroke-width="5"/>',
+        f'<circle cx="{c}" cy="{c}" r="166" fill="none" stroke="{THREAD_DIM}" stroke-width="2"/>',
+    ]
+    if rim:
+        size = 29 / cap_height(caps, 1)
+        track = size * 0.16
+        d = " ".join(
+            (
+                arc_text(caps, "IMPERIUM", size, c, c, 191, top=True, at=-50, tracking=track),
+                arc_text(caps, "NOMINUM", size, c, c, 191, top=True, at=50, tracking=track),
+                arc_text(caps, "IMPERIAL", size, c, c, 187, top=False, at=48, tracking=track),
+                arc_text(caps, "DNS", size, c, c, 187, top=False, at=-46, tracking=track * 2),
             )
-            + "</g>",
-            sticker(sparkle(x1 + 150, 92, 38, rot=12)),
-            badge(x1 + 90, 250, 70),
-        ]
-    )
-    return body, W, H
-
-
-def mark(latin: Glyphs, flat: bool = False) -> str:
-    """Square icon: one inked ``f`` with the flint badge and a spark."""
-    c = latin.run("f", 500, 0, 0)[0]
-    dx, dy = 215 - c["cx"], 225 - c["cy"]
-    c = latin.run("f", 500, dx, dy)
-    if flat:
-        f = inked(c, [(0, 0)], line=22, pad=0, depth=14, ink=0, shadow=(0, 0), shine=[SHINE["f"]])
-        # No ink or keyline round the flat mark: blank out those passes.
-        for colour in (INK, PAPER):
-            f = f.replace(f'fill="{colour}" stroke="{colour}" stroke-width="22"', 'fill="none" stroke="none"')
-    else:
-        f = inked(c, [(0, 0)], line=22, pad=50, depth=14, ink=20, shadow=(10, 14), shine=[SHINE["f"]])
-    body = f'<g transform="rotate(-8 256 256)">{f}</g>\n{badge(380, 380, 92, sticker=not flat)}'
-    if not flat:
-        body += "\n" + sticker(sparkle(418, 96, 34, rot=12))
-    return svg(512, 512, f'{defs()}<g transform="translate(256 256) scale(0.9) translate(-256 -256)">{body}</g>')
-
-
-def banner(word: str, ww: float, wh: float) -> str:
-    """README banner: a manga panel with focus lines, halftone corners and two
-    resolution trees, from a root down through TLDs to names, some already cached."""
-    BW, BH = 2400, 1260
-    rnd = random.Random(7)
-    scale = min(1.9, (BW - 420) / ww)
-    tx, ty = (BW - ww * scale) / 2, (BH - wh * scale) / 2 - 10
-    cx, cy = BW / 2, BH / 2
-
-    # Focus lines: thin wedges aimed at the wordmark, leaving its middle clear.
-    rays = []
-    for _ in range(170):
-        a = rnd.uniform(0, 2 * math.pi)
-        r0 = rnd.uniform(0.78, 1.15)
-        w = rnd.uniform(0.004, 0.014)
-        ox, oy = 1700 * math.cos(a), 1700 * math.sin(a)
-        ix, iy = r0 * 820 * math.cos(a), r0 * 470 * math.sin(a)
-        px, py = -math.sin(a) * w * 1700, math.cos(a) * w * 1700
-        rays.append(
-            f"M{cx + ix:.0f} {cy + iy:.0f} L{cx + ox + px:.0f} {cy + oy + py:.0f} L{cx + ox - px:.0f} {cy + oy - py:.0f} Z"
         )
+        parts.append(stitched(d, THREAD, edge=2.5))
+        parts.append(f'<path d="{d}" fill="url(#{p}twill)"/>')
+    # The shield: dark field, a broad outer band and a thin inner line, as on a woven patch.
+    k = 1.0 if rim else 1.06
+    parts += [
+        f'<g transform="translate({c} {c}) scale({k}) translate({-c} {-c})">',
+        f'<path d="{SHIELD}" fill="{BODY_DEEP}" stroke="{INK}" stroke-opacity="0.6" stroke-width="26" stroke-linejoin="round" paint-order="stroke"/>',
+        f'<path d="{SHIELD}" fill="url(#{p}weave)"/>',
+        f'<path d="{SHIELD}" fill="none" stroke="{THREAD}" stroke-width="13" stroke-linejoin="round"/>',
+        f'<path d="{SHIELD}" fill="none" stroke="url(#{p}twill)" stroke-width="13" stroke-linejoin="round"/>',
+        f'<path d="{SHIELD}" fill="none" stroke="{THREAD_DIM}" stroke-width="3" stroke-linejoin="round" '
+        f'transform="translate({c} 266) scale(0.84) translate({-c} -266)"/>',
+        temple(),
+        "</g>",
+        f'<circle cx="{c}" cy="{c}" r="248" fill="#000000" filter="url(#{p}grain)"/>',
+        f'<circle cx="{c}" cy="{c}" r="248" fill="url(#{p}sheen)"/>',
+    ]
+    return "\n".join(parts)
 
-    def tree(ox: float, oy: float, a0: float, a1: float) -> str:
-        """A DNS delegation tree fanning out of a corner: the root, TLDs, then names.
-        Lit knots are answers already in the cache."""
-        radii, fan = (0, 220, 410, 580), (3, 2, 2)
-        nodes = [[(ox, oy, a0, a1)]]
-        for depth, n in enumerate(fan, start=1):
-            level = []
-            for _, _, b0, b1 in nodes[-1]:
-                for i in range(n):
-                    c0, c1 = b0 + (b1 - b0) * i / n, b0 + (b1 - b0) * (i + 1) / n
-                    a = math.radians((c0 + c1) / 2 + rnd.uniform(-3, 3))
-                    level.append((ox + radii[depth] * math.cos(a), oy + radii[depth] * math.sin(a), c0, c1))
-            nodes.append(level)
-        lines, knots = [], []
-        for parents, kids in zip(nodes, nodes[1:]):
-            per = len(kids) // len(parents)
-            for i, (x, y, _, _) in enumerate(kids):
-                px, py = parents[i // per][:2]
-                lines.append(f"M{px:.0f} {py:.0f} L{x:.0f} {y:.0f}")
-        for depth, level in enumerate(nodes[1:], start=1):
-            for x, y, _, _ in level:
-                lit = rnd.random() < 0.3
-                r = (14, 11, 9)[depth - 1]
-                knots.append(
-                    f'<circle cx="{x:.0f}" cy="{y:.0f}" r="{r + 2 if lit else r}" '
-                    + (f'fill="{EMBER}" fill-opacity="0.7" stroke="none"/>' if lit else 'fill="none"/>')
-                )
-        return f'<path d="{" ".join(lines)}" fill="none" stroke-width="4"/><g stroke-width="4">{"".join(knots)}</g>'
 
-    def halftone(ox: float, oy: float, reach: float) -> str:
-        dots, step = [], 28
-        for gy in range(0, BH + step, step):
-            for gx in range(0, BW + step, step):
-                x, y = gx + (step / 2 if (gy // step) % 2 else 0), gy
-                t = 1 - math.hypot(x - ox, y - oy) / reach
-                if t > 0.06:
-                    dots.append(f'<circle cx="{x:.0f}" cy="{y:.0f}" r="{11 * t**1.2:.1f}"/>')
-        return "".join(dots)
+def mark(caps: Glyphs, flat: bool = False) -> str:
+    return svg(512, 512, patch(caps, "f" if flat else "m", rim=not flat))
 
-    # A few loose sparks flying off towards the top right, as if struck from the badge.
-    loose = "".join(
-        spark(x, y, r, rot)
-        for x, y, r, rot in ((2010, 250, 16, 10), (2120, 360, 11, -14), (1930, 170, 9, 24), (2190, 210, 8, 4))
+
+# ---- wordmark ------------------------------------------------------------------------
+def lettering(caps: Glyphs, x: float, y: float, h: float) -> tuple[str, float]:
+    """IMPERIAL DNS in widely tracked capitals at cap height ``h`` (baseline ``y``), a rule,
+    and the motto under it. Returns the SVG and its width."""
+    size = h / cap_height(caps, 1)
+    word = caps.run("IMPERIAL DNS", size, x, y, tracking=h * 0.28)
+    x1 = span(word)[2]
+    small = 0.2 * h
+    s_size = small / cap_height(caps, 1)
+    motto = caps.run("IMPERIUM NOMINUM", s_size, x, y + h * 0.6, tracking=small * 0.9)
+    rest = caps.run("RECURSIVE · AUTHORITATIVE · DNSSEC", s_size, x, y + h * 0.98, tracking=small * 0.55)
+    rule_y = y + h * 0.22
+    d = " ".join(g["d"] for g in word)
+    body = (
+        f'<path d="{d}" fill="{INK}" transform="translate({h * 0.025:.1f} {h * 0.04:.1f})" fill-opacity="0.7"/>'
+        f'<path d="{d}" fill="{THREAD_LIGHT}"/>'
+        f'<rect x="{x:.1f}" y="{rule_y:.1f}" width="{x1 - x:.1f}" height="{h * 0.025:.1f}" fill="{THREAD_DIM}"/>'
+        f'<path d="{" ".join(g["d"] for g in motto)}" fill="{THREAD}"/>'
+        f'<path d="{" ".join(g["d"] for g in rest)}" fill="{THREAD_DIM}"/>'
     )
-    body = f"""<defs>
-<linearGradient id="bg" x1="0" y1="0" x2="0.35" y2="1">
-<stop offset="0" stop-color="#050506"/><stop offset="0.55" stop-color="#101114"/><stop offset="1" stop-color="#26272c"/>
-</linearGradient>
-<radialGradient id="glow" cx="0.5" cy="0.5" r="0.5">
-<stop offset="0" stop-color="#ffffff" stop-opacity="0.08"/><stop offset="1" stop-color="#ffffff" stop-opacity="0"/>
-</radialGradient>
-<clipPath id="r"><rect width="{BW}" height="{BH}" rx="120"/></clipPath>
-</defs>
-<g clip-path="url(#r)">
-<rect width="{BW}" height="{BH}" fill="url(#bg)"/>
-<g fill="#ffffff" fill-opacity="0.09">{halftone(BW, 0, 900)}{halftone(0, BH, 900)}</g>
-<path d="{" ".join(rays)}" fill="#ffffff" fill-opacity="0.07"/>
-<ellipse cx="{cx}" cy="{cy}" rx="1050" ry="520" fill="url(#glow)"/>
-<g stroke="#ffffff" stroke-opacity="0.16">{tree(-20, -20, 2, 88)}{tree(BW + 20, BH + 20, 182, 268)}</g>
-{loose}
-<g transform="translate({tx:.0f} {ty:.0f}) scale({scale:.3f})">{word}</g>
-<rect x="34" y="34" width="{BW - 68}" height="{BH - 68}" rx="92" fill="none" stroke="#ffffff" stroke-opacity="0.18" stroke-width="6"/>
-</g>"""
-    return svg(BW, BH, body, "flintdns: DNS, struck from trust")
+    return body, max(x1, span(rest)[2]) - x
+
+
+def logo(caps: Glyphs) -> str:
+    """The patch beside the lettering, on a dark plate so it reads on light and dark pages."""
+    H, pad, m, gap = 400, 40, 340, 60
+    text, tw = lettering(caps, pad + m + gap, 0, 110)
+    W = pad + m + gap + tw + pad + 30
+    body = (
+        plate(W, H, "l", rx=34, inset=18)
+        + f'<g transform="translate({pad} {(H - m) / 2}) scale({m / 512})">{patch(caps, "lp")}</g>'
+        + f'<g transform="translate(0 {H / 2 + 20})">{text}</g>'
+    )
+    return svg(W, H, body, TITLE)
+
+
+# ---- banner --------------------------------------------------------------------------
+def plate(W: float, H: float, p: str, *, rx: float, inset: float) -> str:
+    """The dark woven plate the logo and the banner sit on, with a stitched inner border."""
+    return (
+        defs(p)
+        + f'<rect x="3" y="3" width="{W - 6:.0f}" height="{H - 6:.0f}" rx="{rx}" fill="{BODY_DEEP}" stroke="{RIM}" stroke-width="6"/>'
+        + f'<rect x="3" y="3" width="{W - 6:.0f}" height="{H - 6:.0f}" rx="{rx}" fill="url(#{p}weave)"/>'
+        + f'<rect x="{inset}" y="{inset}" width="{W - 2 * inset:.0f}" height="{H - 2 * inset:.0f}" rx="{rx - inset + 4}" '
+        f'fill="none" stroke="{THREAD_DIM}" stroke-opacity="0.6" stroke-width="{inset / 7:.1f}" stroke-dasharray="{inset / 2:.0f} {inset / 2.7:.0f}"/>'
+    )
+
+
+def banner(caps: Glyphs) -> str:
+    """README banner: the logo's layout, patch beside lettering on the woven plate, at 2400 x 1260."""
+    BW, BH = 2400, 1260
+    m, gap, margin = 820, 100, 150
+    text, tw = lettering(caps, 0, 0, 100)
+    k = (BW - 2 * margin - m - gap) / tw  # scale the lettering to fill the rest of the width
+    left = margin
+    return svg(
+        BW,
+        BH,
+        plate(BW, BH, "b", rx=110, inset=40)
+        + f'<g transform="translate({left:.0f} {(BH - m) / 2:.0f}) scale({m / 512:.4f})">{patch(caps, "bp")}</g>'
+        + f'<g transform="translate({left + m + gap:.0f} {BH / 2 + 20 * k:.0f}) scale({k:.4f})">{text}</g>',
+        TITLE,
+    )
 
 
 def render_png(svg_path: Path, png_path: Path, scale: float, browser: str) -> None:
@@ -662,8 +516,7 @@ def compress(png: Path) -> None:
 
 def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
-    ap.add_argument("--latin", required=True, help="Fredoka Bold TTF (static)")
-    ap.add_argument("--kana", required=True, help="M PLUS Rounded 1c Black TTF")
+    ap.add_argument("--caps", required=True, help="Oswald Bold TTF (static)")
     ap.add_argument("--out", default="assets/brand")
     ap.add_argument("--png", action="store_true", help="also render PNGs")
     ap.add_argument("--browser", default="chromium", help="Chrome, Edge or Chromium binary for --png")
@@ -671,14 +524,13 @@ def main() -> None:
 
     out = Path(args.out)
     out.mkdir(parents=True, exist_ok=True)
-    latin, kana = Glyphs(args.latin), Glyphs(args.kana)
+    caps = Glyphs(args.caps)
 
-    word, ww, wh = wordmark(latin, kana)
     files = {
-        "logo.svg": svg(ww, wh, word),
-        "mark.svg": mark(latin),
-        "mark-flat.svg": mark(latin, flat=True),
-        "banner.svg": banner(word, ww, wh),
+        "logo.svg": logo(caps),
+        "mark.svg": mark(caps),
+        "mark-flat.svg": mark(caps, flat=True),
+        "banner.svg": banner(caps),
     }
     for name, text in files.items():
         (out / name).write_text(text, "utf-8")

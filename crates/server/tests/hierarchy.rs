@@ -18,12 +18,12 @@ use std::net::{IpAddr, SocketAddr};
 use std::sync::Arc;
 use std::time::Duration;
 
-use oakdns_proto::dnssec::sign::{Denial, SigningKey, sign_zone_with};
-use oakdns_proto::dnssec::{Security, now};
-use oakdns_proto::message::MAX_MESSAGE_LEN;
-use oakdns_proto::{Edns, Message, RData, Rcode, Record, RecordType, zonefile};
-use oakdns_resolver::{Resolver, ResolverConfig};
-use oakdns_server::{Acl, Handler, Server, ServerConfig, Zone, ZoneSet};
+use flintdns_proto::dnssec::sign::{Denial, SigningKey, sign_zone_with};
+use flintdns_proto::dnssec::{Security, now};
+use flintdns_proto::message::MAX_MESSAGE_LEN;
+use flintdns_proto::{Edns, Message, RData, Rcode, Record, RecordType, zonefile};
+use flintdns_resolver::{Resolver, ResolverConfig};
+use flintdns_server::{Acl, Handler, Server, ServerConfig, Zone, ZoneSet};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpStream, UdpSocket};
 
@@ -184,7 +184,7 @@ async fn serve_proof_stripper(addr: SocketAddr, upstream: SocketAddr) {
                 continue;
             };
             let Ok(mut resp) =
-                oakdns_resolver::client::udp_exchange(upstream, &query, Duration::from_secs(1))
+                flintdns_resolver::client::udp_exchange(upstream, &query, Duration::from_secs(1))
                     .await
             else {
                 continue;

@@ -7,9 +7,9 @@ use std::pin::Pin;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use oakdns_proto::dnssec::{Security, anchors};
-use oakdns_proto::rdata::Ds;
-use oakdns_proto::{Error, Message, RData, Rcode, Record, RecordType, Result, name};
+use flintdns_proto::dnssec::{Security, anchors};
+use flintdns_proto::rdata::Ds;
+use flintdns_proto::{Error, Message, RData, Rcode, Record, RecordType, Result, name};
 use rand::seq::SliceRandom;
 
 use crate::aggressive::NsecCache;

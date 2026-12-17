@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="assets/brand/banner.png" alt="oakdns: DNS, rooted in trust" width="820">
+  <img src="assets/brand/banner.png" alt="flintdns: DNS, struck from trust" width="820">
 </p>
 
 <p align="center">
@@ -21,7 +21,7 @@
 - **Cache poisoning defenses** besides DNSSEC: random query IDs and source ports, connected sockets, reply/question matching, bailiwick scrubbing of every upstream response, downgrade-resistant proofs of insecure delegations, and glue that is never served as an answer.
 - **Authoritative zones** from standard zone files: referrals with glue, wildcards, CNAME and DNAME, empty non-terminals, negative answers with SOA, and DNSSEC records for signed zones.
 - **Primary and secondary** roles: AXFR and IXFR out (RFC 5936, 1995), per-zone transfer ACLs, NOTIFY sent and received (RFC 1996), and secondaries that follow the SOA refresh/retry/expire timers and survive restarts from a local copy.
-- **Zone signing**: online signing that re-signs zones before their signatures expire, or offline with `oakdns sign-zone`. ECDSA P-256 keys, NSEC or NSEC3 (with opt-out) denial, and the DS record for your registrar.
+- **Zone signing**: online signing that re-signs zones before their signatures expire, or offline with `flintdns sign-zone`. ECDSA P-256 keys, NSEC or NSEC3 (with opt-out) denial, and the DS record for your registrar.
 - **Caching** with TTL decay, negative caching (RFC 2308), aggressive use of validated NSEC/NSEC3 records (RFC 8198), bounded size, short lifetimes for bogus data, and **query coalescing** so a burst of identical questions costs one upstream resolution.
 - **Transports**: UDP and TCP on every listen address, plus **DNS-over-TLS** (RFC 7858), **DNS-over-HTTPS** (RFC 8484, HTTP/2 and HTTP/1.1) and **DNS-over-QUIC** (RFC 9250). EDNS(0), truncation with TCP fallback, and bounded concurrency so overload drops work instead of exhausting memory.
 - **Abuse resistance**: response rate limiting (RRL) with slip, and per-client query quotas, both by network prefix.
@@ -31,7 +31,7 @@
 
 ```sh
 cargo build --release
-./target/release/oakdns --config config/oakdns.toml
+./target/release/flintdns --config config/flintdns.toml
 ```
 
 In another terminal:
@@ -43,11 +43,11 @@ dig @127.0.0.1 -p 2053 dnssec-failed.org        # SERVFAIL: broken DNSSEC
 dig @127.0.0.1 -p 2053 dnssec-failed.org +cd    # answered anyway with checking disabled
 ```
 
-Without `--config`, oakdns runs as a validating recursive resolver on `127.0.0.1:2053`.
+Without `--config`, flintdns runs as a validating recursive resolver on `127.0.0.1:2053`.
 
 ## Configuration
 
-All settings live in one TOML file. [`config/oakdns.toml`](config/oakdns.toml) documents every key with its default value. Run `oakdns --config <file> --check` to validate a configuration and its zone files without starting the server.
+All settings live in one TOML file. [`config/flintdns.toml`](config/flintdns.toml) documents every key with its default value. Run `flintdns --config <file> --check` to validate a configuration and its zone files without starting the server.
 
 | Section | Purpose |
 | --- | --- |
@@ -58,7 +58,7 @@ All settings live in one TOML file. [`config/oakdns.toml`](config/oakdns.toml) d
 | `[rate_limit]` | Response rate limiting and per-client query quotas |
 | `[[zones]]` | Authoritative zones: primary (`file`, optional `dnssec`) or secondary (`primaries`), transfer ACL and NOTIFY targets |
 
-> **Never open recursion to the internet** (`allow = ["0.0.0.0/0"]`) on a public address. Open resolvers get abused for DDoS amplification, so oakdns warns at startup if you do.
+> **Never open recursion to the internet** (`allow = ["0.0.0.0/0"]`) on a public address. Open resolvers get abused for DDoS amplification, so flintdns warns at startup if you do.
 
 Log verbosity follows `RUST_LOG` (for example `RUST_LOG=debug`). Logs go to stderr.
 
@@ -68,18 +68,18 @@ Write a standard zone file (see [`config/zones/example.internal.zone`](config/zo
 
 ### DNSSEC
 
-Let oakdns sign the zone itself:
+Let flintdns sign the zone itself:
 
 ```toml
 [[zones]]
 origin = "example.com"
 file = "zones/example.com.zone"
-dnssec = { keys = "/etc/oakdns/keys", nsec3 = true }
+dnssec = { keys = "/etc/flintdns/keys", nsec3 = true }
 ```
 
-The first start creates a key-signing key and a zone-signing key (back them up: they are private) and logs the DS record to publish at your registrar. oakdns re-signs the zone when the file changes on `SIGHUP`, and on its own halfway through the signature validity (14 days by default), bumping the serial and notifying secondaries each time.
+The first start creates a key-signing key and a zone-signing key (back them up: they are private) and logs the DS record to publish at your registrar. flintdns re-signs the zone when the file changes on `SIGHUP`, and on its own halfway through the signature validity (14 days by default), bumping the serial and notifying secondaries each time.
 
-To sign offline instead, run `oakdns sign-zone` (add `--nsec3` and `--opt-out` for NSEC3) and serve the signed output as a plain zone file. Then you have to re-sign on a schedule yourself.
+To sign offline instead, run `flintdns sign-zone` (add `--nsec3` and `--opt-out` for NSEC3) and serve the signed output as a plain zone file. Then you have to re-sign on a schedule yourself.
 
 ### Secondaries
 
@@ -95,7 +95,7 @@ notify = ["192.0.2.53"]
 [[zones]]
 origin = "example.com"
 primaries = ["198.51.100.1"]
-file = "/var/lib/oakdns/example.com.zone"   # optional local copy
+file = "/var/lib/flintdns/example.com.zone"   # optional local copy
 ```
 
 ## Encrypted DNS
@@ -122,13 +122,13 @@ Set `server.metrics_listen = "127.0.0.1:9153"` to expose Prometheus metrics at `
 ## Deployment
 
 - **Binaries**: every `v*` tag publishes builds for Linux (x86_64, aarch64), macOS (Apple silicon, Intel) and Windows on the Releases page.
-- **Docker**: `docker run -p 53:2053/udp -p 53:2053/tcp ghcr.io/hilthontt/oakdns`. Mount your own `/etc/oakdns` to change the config.
-- **systemd**: [`contrib/systemd/oakdns.service`](contrib/systemd/oakdns.service) binds port 53 through a capability rather than root, and enables systemd's sandboxing.
+- **Docker**: `docker run -p 53:2053/udp -p 53:2053/tcp ghcr.io/hilthontt/flintdns`. Mount your own `/etc/flintdns` to change the config.
+- **systemd**: [`contrib/systemd/flintdns.service`](contrib/systemd/flintdns.service) binds port 53 through a capability rather than root, and enables systemd's sandboxing.
 
 ## Project layout
 
 ```text
-bin/              the `oakdns` executable: CLI, config, signals
+bin/              the `flintdns` executable: CLI, config, signals
 crates/proto/     wire format, zone files, DNSSEC primitives and signer
 crates/resolver/  cache, aggressive NSEC cache, upstream client, iterative recursor,
                   chain-of-trust validator
@@ -144,7 +144,7 @@ contrib/          systemd unit
 
 ```sh
 cargo test --workspace                                         # unit + integration tests
-cargo test -p oakdns-resolver --test live -- --ignored       # against the real internet
+cargo test -p flintdns-resolver --test live -- --ignored       # against the real internet
 cargo clippy --workspace --all-targets -- -D warnings
 cargo fmt --all
 ```
@@ -158,7 +158,7 @@ See [CONTRIBUTING.md](CONTRIBUTING.md) for guidelines.
 Known gaps:
 
 - Zone transfers are authorized by source address only. There is no TSIG (RFC 8945), so only allow transfers over networks you trust.
-- IXFR is answered with a full zone (allowed by RFC 1995). oakdns doesn't keep zone history to send differences.
+- IXFR is answered with a full zone (allowed by RFC 1995). flintdns doesn't keep zone history to send differences.
 - No dynamic updates (RFC 2136), DNS cookies (RFC 7873) or catalog zones.
 - The upstream side of the resolver uses plain UDP/TCP. It can't forward over DoT or DoH yet.
 - Online signing uses ECDSA P-256 and doesn't roll keys automatically.

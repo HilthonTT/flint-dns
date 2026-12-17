@@ -1,11 +1,11 @@
 [Unit]
-Description=oakdns DNS server
+Description=flintdns DNS server
 Documentation=https://github.com/HilthonTT/federation
 After=network-online.target
 Wants=network-online.target
 
 [Service]
-ExecStart=/usr/local/bin/oakdns --config /etc/oakdns/oakdns.toml
+ExecStart=/usr/local/bin/flintdns --config /etc/flintdns/flintdns.toml
 ExecReload=/bin/kill -HUP $MAINPID
 Restart=on-failure
 Environment=RUST_LOG=info

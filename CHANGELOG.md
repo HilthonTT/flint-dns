@@ -6,6 +6,9 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+### Changed
+- The project is renamed from *oakdns* to **flintdns**, with a new logo and banner. This renames the binary, the crates (`flintdns-proto`, `flintdns-resolver`, `flintdns-server`), the sample config (`config/flintdns.toml`), the `FLINTDNS_CONFIG` environment variable, the systemd unit, the Docker image and the Prometheus metric prefix (`flintdns_`).
+
 ### Added
 - DNS-over-TLS (RFC 7858), DNS-over-HTTPS (RFC 8484) and DNS-over-QUIC (RFC 9250) listeners, sharing one certificate that `SIGHUP` reloads.
 - Response rate limiting (RRL) with slip, and per-client query quotas (`[rate_limit]`).

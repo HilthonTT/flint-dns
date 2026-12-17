@@ -4,11 +4,13 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use oakdns_proto::dnssec::sign::{Denial, sign_zone_with};
-use oakdns_proto::dnssec::{now, verify};
-use oakdns_proto::{Record, RecordType, zonefile};
-use oakdns_server::signing::{self, SigningConfig};
-use oakdns_server::{Acl, Handler, Zone, ZoneConfig, ZoneManager, ZoneSet, ZoneSource, load_zones};
+use flintdns_proto::dnssec::sign::{Denial, sign_zone_with};
+use flintdns_proto::dnssec::{now, verify};
+use flintdns_proto::{Record, RecordType, zonefile};
+use flintdns_server::signing::{self, SigningConfig};
+use flintdns_server::{
+    Acl, Handler, Zone, ZoneConfig, ZoneManager, ZoneSet, ZoneSource, load_zones,
+};
 
 const ZONE: &str = "$ORIGIN signed.test.\n$TTL 300\n@ SOA ns host 7 60 30 600 60\n@ NS ns\nns A 192.0.2.1\nwww A 192.0.2.10\n";
 

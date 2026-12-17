@@ -1,6 +1,6 @@
 [package]
-name = "oakdns-resolver"
-description = "Caching, DNSSEC-validating recursive resolver used by the oakdns DNS server"
+name = "flintdns-resolver"
+description = "Caching, DNSSEC-validating recursive resolver used by the flintdns DNS server"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -12,7 +12,7 @@ keywords = ["dns", "dnssec"]
 categories = ["network-programming"]
 
 [dependencies]
-oakdns-proto.workspace = true
+flintdns-proto.workspace = true
 rand.workspace = true
 tokio.workspace = true
 tracing.workspace = true

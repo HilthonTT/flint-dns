@@ -1,4 +1,4 @@
-# oakdns configuration. Every key is optional; defaults are shown.
+# flintdns configuration. Every key is optional; defaults are shown.
 
 [server]
 # UDP and TCP are both served on each address.
@@ -72,7 +72,7 @@ allow_transfer = ["127.0.0.1"]
 # Secondaries to NOTIFY when the zone changes (on reload).
 notify = []
 # Sign the zone online with DNSSEC. Keys are created in `keys` if missing
-# (back them up; publish the DS that `oakdns sign-zone` prints for them).
+# (back them up; publish the DS that `flintdns sign-zone` prints for them).
 # Signatures are refreshed when half of validity_days has passed, and
 # content changes on reload bump the SOA serial automatically.
 # dnssec = { keys = "keys", validity_days = 14, nsec3 = true, opt_out = false }

@@ -7,12 +7,12 @@ use std::sync::Arc;
 
 use bytes::Bytes;
 use data_encoding::{BASE64URL, BASE64URL_NOPAD};
+use flintdns_proto::Message;
+use flintdns_proto::message::MAX_MESSAGE_LEN;
 use http_body_util::{BodyExt, Full, Limited};
 use hyper::body::Incoming;
 use hyper::header::{CACHE_CONTROL, CONTENT_TYPE};
 use hyper::{Method, Request, Response, StatusCode};
-use oakdns_proto::Message;
-use oakdns_proto::message::MAX_MESSAGE_LEN;
 
 use crate::handler::{Handler, Transport};
 

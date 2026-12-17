@@ -19,7 +19,7 @@ body:
     id: config
     attributes:
       label: Configuration
-      description: The relevant parts of your `oakdns.toml` (remove anything private).
+      description: The relevant parts of your `flintdns.toml` (remove anything private).
       render: toml
   - type: textarea
     id: logs
@@ -31,7 +31,7 @@ body:
     id: version
     attributes:
       label: Version
-      description: Output of `oakdns --version`
+      description: Output of `flintdns --version`
     validations:
       required: true
   - type: input

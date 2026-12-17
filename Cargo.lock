@@ -299,6 +299,65 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "4bdf85a5bc8b49a7a104626cda0d7687a65acf630529b5486b88f92a0d1160c1"
 
 [[package]]
+name = "flintdns"
+version = "0.2.0"
+dependencies = [
+ "clap",
+ "data-encoding",
+ "flintdns-proto",
+ "flintdns-resolver",
+ "flintdns-server",
+ "serde",
+ "tempfile",
+ "tokio",
+ "toml",
+ "tracing",
+ "tracing-subscriber",
+]
+
+[[package]]
+name = "flintdns-proto"
+version = "0.2.0"
+dependencies = [
+ "data-encoding",
+ "ring",
+ "thiserror",
+]
+
+[[package]]
+name = "flintdns-resolver"
+version = "0.2.0"
+dependencies = [
+ "flintdns-proto",
+ "rand",
+ "tokio",
+ "tracing",
+ "tracing-subscriber",
+]
+
+[[package]]
+name = "flintdns-server"
+version = "0.2.0"
+dependencies = [
+ "bytes",
+ "data-encoding",
+ "flintdns-proto",
+ "flintdns-resolver",
+ "http-body-util",
+ "hyper",
+ "hyper-util",
+ "quinn",
+ "rand",
+ "rcgen",
+ "rustls",
+ "rustls-pki-types",
+ "tempfile",
+ "tokio",
+ "tokio-rustls",
+ "tracing",
+]
+
+[[package]]
 name = "fnv"
 version = "1.0.7"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -628,65 +687,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "071dfc062690e90b734c0b2273ce72ad0ffa95f0c74596bc250dcfd960262841"
 dependencies = [
  "autocfg",
-]
-
-[[package]]
-name = "oakdns"
-version = "0.2.0"
-dependencies = [
- "clap",
- "data-encoding",
- "oakdns-proto",
- "oakdns-resolver",
- "oakdns-server",
- "serde",
- "tempfile",
- "tokio",
- "toml",
- "tracing",
- "tracing-subscriber",
-]
-
-[[package]]
-name = "oakdns-proto"
-version = "0.2.0"
-dependencies = [
- "data-encoding",
- "ring",
- "thiserror",
-]
-
-[[package]]
-name = "oakdns-resolver"
-version = "0.2.0"
-dependencies = [
- "oakdns-proto",
- "rand",
- "tokio",
- "tracing",
- "tracing-subscriber",
-]
-
-[[package]]
-name = "oakdns-server"
-version = "0.2.0"
-dependencies = [
- "bytes",
- "data-encoding",
- "http-body-util",
- "hyper",
- "hyper-util",
- "oakdns-proto",
- "oakdns-resolver",
- "quinn",
- "rand",
- "rcgen",
- "rustls",
- "rustls-pki-types",
- "tempfile",
- "tokio",
- "tokio-rustls",
- "tracing",
 ]
 
 [[package]]

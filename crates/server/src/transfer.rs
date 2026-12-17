@@ -4,10 +4,10 @@
 use std::net::SocketAddr;
 use std::time::Duration;
 
-use oakdns_proto::message::MAX_MESSAGE_LEN;
-use oakdns_proto::types::OPCODE_NOTIFY;
-use oakdns_proto::{Error, Message, RData, Rcode, Record, RecordType, Result, name};
-use oakdns_resolver::client::{self, QueryOptions};
+use flintdns_proto::message::MAX_MESSAGE_LEN;
+use flintdns_proto::types::OPCODE_NOTIFY;
+use flintdns_proto::{Error, Message, RData, Rcode, Record, RecordType, Result, name};
+use flintdns_resolver::client::{self, QueryOptions};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
 use tokio::time::{Instant, timeout_at};

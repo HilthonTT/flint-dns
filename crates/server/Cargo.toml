@@ -1,6 +1,6 @@
 [package]
-name = "oakdns-server"
-description = "Authoritative zones and UDP/TCP transports for the oakdns DNS server"
+name = "flintdns-server"
+description = "Authoritative zones and UDP/TCP transports for the flintdns DNS server"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -12,8 +12,8 @@ keywords = ["dns", "dnssec"]
 categories = ["network-programming"]
 
 [dependencies]
-oakdns-proto.workspace = true
-oakdns-resolver.workspace = true
+flintdns-proto.workspace = true
+flintdns-resolver.workspace = true
 rand.workspace = true
 rustls.workspace = true
 rustls-pki-types.workspace = true

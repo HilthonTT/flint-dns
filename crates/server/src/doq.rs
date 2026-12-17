@@ -5,8 +5,8 @@ use std::net::IpAddr;
 use std::sync::Arc;
 use std::time::Duration;
 
-use oakdns_proto::header::HEADER_LEN;
-use oakdns_proto::message::MAX_MESSAGE_LEN;
+use flintdns_proto::header::HEADER_LEN;
+use flintdns_proto::message::MAX_MESSAGE_LEN;
 use quinn::{Connection, RecvStream, SendStream, VarInt};
 use tokio::sync::Semaphore;
 

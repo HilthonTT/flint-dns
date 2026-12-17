@@ -5,8 +5,8 @@ use std::collections::HashMap;
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
-use oakdns_proto::dnssec::Security;
-use oakdns_proto::{Rcode, Record, RecordType};
+use flintdns_proto::dnssec::Security;
+use flintdns_proto::{Rcode, Record, RecordType};
 
 #[derive(Clone, Debug)]
 pub struct CacheConfig {
@@ -131,7 +131,7 @@ impl Cache {
         } else if matches!(answer.rcode, Rcode::NOERROR | Rcode::NXDOMAIN) {
             // RFC 2308: negative TTL is min(SOA TTL, SOA MINIMUM).
             let soa = answer.authorities.iter().find_map(|r| match &r.rdata {
-                oakdns_proto::RData::SOA(s) => Some(r.ttl.min(s.minimum)),
+                flintdns_proto::RData::SOA(s) => Some(r.ttl.min(s.minimum)),
                 _ => None,
             })?;
             soa.min(self.config.max_negative_ttl)
@@ -167,8 +167,8 @@ fn evict(entries: &mut HashMap<(String, RecordType), Entry>, max: usize) {
 mod tests {
     use std::net::Ipv4Addr;
 
-    use oakdns_proto::RData;
-    use oakdns_proto::rdata::Soa;
+    use flintdns_proto::RData;
+    use flintdns_proto::rdata::Soa;
 
     use super::*;
 

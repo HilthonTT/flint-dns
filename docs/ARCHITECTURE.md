@@ -1,12 +1,12 @@
 # Architecture
 
-oakdns is a Cargo workspace with one binary and three library crates. Dependencies only point downward:
+flintdns is a Cargo workspace with one binary and three library crates. Dependencies only point downward:
 
 ```text
-bin (oakdns) ──► oakdns-server ──► oakdns-resolver ──► oakdns-proto
+bin (flintdns) ──► flintdns-server ──► flintdns-resolver ──► flintdns-proto
 ```
 
-## `oakdns-proto`
+## `flintdns-proto`
 
 Everything about bytes and records, with no I/O:
 
@@ -16,7 +16,7 @@ Everything about bytes and records, with no I/O:
 - `zonefile`: an RFC 1035 master-file parser.
 - `dnssec`: key tags, DS digests, signature verification (`ring`), canonical RRset encoding, NSEC/NSEC3 proofs, root trust anchors, and the zone signer.
 
-## `oakdns-resolver`
+## `flintdns-resolver`
 
 - `client`: one upstream exchange. Random ID and source port, a connected UDP socket, reply/question matching, TCP on truncation.
 - `recursor`: `Resolver::resolve` checks the cache, then either asks forwarders or walks down from the closest known delegation. Every response is **scrubbed** to the bailiwick of the zone whose servers sent it before anything is used. Referrals must point strictly downward towards the query name. CNAME chains that leave a zone are re-resolved from scratch.
@@ -25,7 +25,7 @@ Everything about bytes and records, with no I/O:
 - `aggressive`: validated NSEC/NSEC3 records from secure negative answers, per zone in canonical order, used to answer later NXDOMAIN/NODATA questions without asking upstream (RFC 8198).
 - Concurrent `resolve` calls for the same `(name, type)` share one in-flight resolution. If the leading request is cancelled, a waiting one takes over.
 
-## `oakdns-server`
+## `flintdns-server`
 
 - `authority`: `Zone` implements RFC 1034 §4.3.2: referrals with glue, CNAME chains, DNAME, wildcards, empty non-terminals and negative answers, adding RRSIG/NSEC/NSEC3 for DO queries to signed zones. `ZoneSet` is an immutable set of shared zones that picks the most specific one. Changes build a new set and swap it in.
 - `handler`: request policy. Malformed requests get `FORMERR`, then the query quota, opcode, class and EDNS checks. NOTIFY wakes the matching secondary. Authoritative data comes first, then recursion for clients in the ACL. Bogus answers become `SERVFAIL` unless `CD` is set, and DNSSEC records are stripped for clients without `DO`. UDP responses pass through RRL. On stream transports, AXFR/IXFR produce a sequence of messages.

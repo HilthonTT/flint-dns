@@ -6,8 +6,8 @@ use std::net::IpAddr;
 use std::path::Path;
 use std::sync::Arc;
 
-use oakdns_proto::dnssec::denial;
-use oakdns_proto::{RData, Rcode, Record, RecordType, name, zonefile};
+use flintdns_proto::dnssec::denial;
+use flintdns_proto::{RData, Rcode, Record, RecordType, name, zonefile};
 
 use crate::acl::Acl;
 
@@ -64,7 +64,7 @@ impl Zone {
                     name::fqdn(&origin)
                 ));
             }
-            if rec.class != oakdns_proto::types::CLASS_IN {
+            if rec.class != flintdns_proto::types::CLASS_IN {
                 return Err(format!(
                     "{}: only class IN is supported",
                     name::fqdn(&rec.name)
@@ -483,7 +483,7 @@ impl Zone {
 
     fn nsec3_where(
         &self,
-        pred: impl Fn(&Record, &oakdns_proto::rdata::Nsec3) -> bool,
+        pred: impl Fn(&Record, &flintdns_proto::rdata::Nsec3) -> bool,
     ) -> Vec<Record> {
         let mut out = Vec::new();
         for rec in self.all_of(RecordType::NSEC3) {

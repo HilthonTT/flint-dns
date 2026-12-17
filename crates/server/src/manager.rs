@@ -9,8 +9,8 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use oakdns_proto::time::serial_le;
-use oakdns_proto::{Record, name, zonefile};
+use flintdns_proto::time::serial_le;
+use flintdns_proto::{Record, name, zonefile};
 use tokio::time::Instant;
 
 use crate::acl::Acl;

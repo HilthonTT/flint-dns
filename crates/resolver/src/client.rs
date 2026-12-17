@@ -8,8 +8,8 @@
 use std::net::{Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::time::Duration;
 
-use oakdns_proto::message::MAX_MESSAGE_LEN;
-use oakdns_proto::{Edns, Error, Message, Rcode, RecordType, Result};
+use flintdns_proto::message::MAX_MESSAGE_LEN;
+use flintdns_proto::{Edns, Error, Message, Rcode, RecordType, Result};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpStream, UdpSocket};
 use tokio::time::{Instant, timeout, timeout_at};

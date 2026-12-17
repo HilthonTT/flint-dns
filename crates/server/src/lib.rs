@@ -1,5 +1,5 @@
-//! The oakdns DNS server: authoritative zones, recursion via
-//! [`oakdns_resolver`], and concurrent UDP/TCP transports.
+//! The flintdns DNS server: authoritative zones, recursion via
+//! [`flintdns_resolver`], and concurrent UDP/TCP transports.
 
 pub mod acl;
 pub mod authority;

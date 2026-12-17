@@ -8,12 +8,12 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use bytes::Bytes;
+use flintdns_proto::Rcode;
+use flintdns_proto::dnssec::Security;
 use http_body_util::Full;
 use hyper::body::Incoming;
 use hyper::header::CONTENT_TYPE;
 use hyper::{Method, Request, Response, StatusCode};
-use oakdns_proto::Rcode;
-use oakdns_proto::dnssec::Security;
 use tokio::net::TcpListener;
 
 use crate::handler::{Handler, Transport};
@@ -138,15 +138,15 @@ impl Text {
     fn family(&mut self, name: &str, kind: &str, help: &str) {
         let _ = writeln!(
             self.0,
-            "# HELP oakdns_{name} {help}\n# TYPE oakdns_{name} {kind}"
+            "# HELP flintdns_{name} {help}\n# TYPE flintdns_{name} {kind}"
         );
     }
 
     fn sample(&mut self, name: &str, labels: &str, value: u64) {
         if labels.is_empty() {
-            let _ = writeln!(self.0, "oakdns_{name} {value}");
+            let _ = writeln!(self.0, "flintdns_{name} {value}");
         } else {
-            let _ = writeln!(self.0, "oakdns_{name}{{{labels}}} {value}");
+            let _ = writeln!(self.0, "flintdns_{name}{{{labels}}} {value}");
         }
     }
 

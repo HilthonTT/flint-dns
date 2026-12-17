@@ -1,4 +1,4 @@
-//! DNS wire protocol and DNSSEC primitives for oakdns.
+//! DNS wire protocol and DNSSEC primitives for flintdns.
 //!
 //! Names are kept in normalized presentation form throughout (see [`name`]).
 

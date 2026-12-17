@@ -1,5 +1,5 @@
 [package]
-name = "oakdns"
+name = "flintdns"
 description = "A concurrent, caching, DNSSEC-validating recursive resolver and authoritative DNS server"
 version.workspace = true
 edition.workspace = true
@@ -12,13 +12,13 @@ keywords = ["dns", "dnssec", "resolver", "nameserver", "server"]
 categories = ["network-programming", "command-line-utilities"]
 
 [[bin]]
-name = "oakdns"
+name = "flintdns"
 path = "src/main.rs"
 
 [dependencies]
-oakdns-proto.workspace = true
-oakdns-resolver.workspace = true
-oakdns-server.workspace = true
+flintdns-proto.workspace = true
+flintdns-resolver.workspace = true
+flintdns-server.workspace = true
 clap.workspace = true
 data-encoding.workspace = true
 serde.workspace = true

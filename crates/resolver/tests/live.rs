@@ -1,9 +1,9 @@
 //! Resolution against the real internet. Run with:
-//! `cargo test -p oakdns-resolver --test live -- --ignored --nocapture`
+//! `cargo test -p flintdns-resolver --test live -- --ignored --nocapture`
 
-use oakdns_proto::dnssec::Security;
-use oakdns_proto::{Rcode, RecordType};
-use oakdns_resolver::{Resolver, ResolverConfig};
+use flintdns_proto::dnssec::Security;
+use flintdns_proto::{Rcode, RecordType};
+use flintdns_resolver::{Resolver, ResolverConfig};
 
 async fn check(r: &Resolver, name: &str, qtype: RecordType) -> (Rcode, Security, usize) {
     let a = r

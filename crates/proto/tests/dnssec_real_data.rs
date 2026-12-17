@@ -1,9 +1,9 @@
 //! DNSSEC verification against real, captured root zone data.
 
-use oakdns_proto::dnssec::{anchors, crypto, verify};
-use oakdns_proto::rdata::{Dnskey, RData, Rrsig};
-use oakdns_proto::time::parse_timestamp;
-use oakdns_proto::{Record, RecordType, zonefile};
+use flintdns_proto::dnssec::{anchors, crypto, verify};
+use flintdns_proto::rdata::{Dnskey, RData, Rrsig};
+use flintdns_proto::time::parse_timestamp;
+use flintdns_proto::{Record, RecordType, zonefile};
 
 fn load(path: &str) -> Vec<Record> {
     let text = std::fs::read_to_string(path).unwrap();

@@ -6,9 +6,9 @@
 
 use std::time::{Duration, Instant};
 
-use oakdns_proto::dnssec::{Security, crypto, denial, now, verify};
-use oakdns_proto::rdata::{Dnskey, Ds, Rrsig};
-use oakdns_proto::{RData, Rcode, Record, RecordType, name};
+use flintdns_proto::dnssec::{Security, crypto, denial, now, verify};
+use flintdns_proto::rdata::{Dnskey, Ds, Rrsig};
+use flintdns_proto::{RData, Rcode, Record, RecordType, name};
 
 use crate::recursor::{Ctx, Resolver};
 

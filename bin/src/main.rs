@@ -1,4 +1,4 @@
-//! oakdns: a concurrent, caching, DNSSEC-validating recursive resolver and
+//! flintdns: a concurrent, caching, DNSSEC-validating recursive resolver and
 //! authoritative DNS server.
 
 mod config;
@@ -9,11 +9,11 @@ use std::sync::Arc;
 
 use clap::{Parser, Subcommand};
 use data_encoding::HEXLOWER_PERMISSIVE;
-use oakdns_proto::dnssec::now;
-use oakdns_proto::dnssec::sign::{Denial, sign_zone_with};
-use oakdns_proto::{RData, Record, name, zonefile};
-use oakdns_resolver::Resolver;
-use oakdns_server::{
+use flintdns_proto::dnssec::now;
+use flintdns_proto::dnssec::sign::{Denial, sign_zone_with};
+use flintdns_proto::{RData, Record, name, zonefile};
+use flintdns_resolver::Resolver;
+use flintdns_server::{
     Acl, CertStore, Handler, RateLimiter, Server, Zone, ZoneManager, load_zones, signing,
 };
 
@@ -23,7 +23,7 @@ use crate::config::Config;
 #[command(version, about, long_about = None)]
 struct Cli {
     /// Configuration file (defaults are used when omitted).
-    #[arg(short, long, global = true, env = "OAKDNS_CONFIG")]
+    #[arg(short, long, global = true, env = "FLINTDNS_CONFIG")]
     config: Option<PathBuf>,
 
     /// Validate the configuration and zone files, then exit.
@@ -259,9 +259,9 @@ fn sign_zone_command(
     Zone::new(&origin, signed.clone())?;
 
     let mut output = format!(
-        "; Signed by oakdns {} on {} (valid {} days). Do not edit; re-sign instead.\n",
+        "; Signed by flintdns {} on {} (valid {} days). Do not edit; re-sign instead.\n",
         env!("CARGO_PKG_VERSION"),
-        oakdns_proto::time::format_timestamp(now()),
+        flintdns_proto::time::format_timestamp(now()),
         validity_days
     );
     for rec in &signed {

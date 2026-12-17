@@ -4,9 +4,9 @@ use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use oakdns_proto::dnssec::sign::Denial;
-use oakdns_resolver::{CacheConfig, ROOT_HINTS, ResolverConfig};
-use oakdns_server::{Acl, RateLimitConfig, ServerConfig, SigningConfig, ZoneConfig, ZoneSource};
+use flintdns_proto::dnssec::sign::Denial;
+use flintdns_resolver::{CacheConfig, ROOT_HINTS, ResolverConfig};
+use flintdns_server::{Acl, RateLimitConfig, ServerConfig, SigningConfig, ZoneConfig, ZoneSource};
 use serde::Deserialize;
 
 #[derive(Debug, Deserialize)]
@@ -296,7 +296,7 @@ impl Config {
                     }
                 };
                 Ok(ZoneConfig {
-                    origin: oakdns_proto::name::normalize(&z.origin)
+                    origin: flintdns_proto::name::normalize(&z.origin)
                         .map_err(|e| format!("{what}: {e}"))?,
                     source,
                     allow_transfer: Acl::parse(&z.allow_transfer)
@@ -412,7 +412,7 @@ mod tests {
 
     #[test]
     fn example_config_parses() {
-        let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../config/oakdns.toml");
+        let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../config/flintdns.toml");
         let config = Config::load(&path).unwrap();
         assert!(config.recursion.enabled);
         assert!(!config.zones.is_empty());

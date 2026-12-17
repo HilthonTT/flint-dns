@@ -5,12 +5,12 @@ use std::collections::HashMap;
 use std::net::IpAddr;
 use std::sync::{Arc, RwLock};
 
-use oakdns_proto::dnssec::Security;
-use oakdns_proto::message::{MAX_MESSAGE_LEN, MIN_UDP_PAYLOAD, peek_header};
-use oakdns_proto::time::serial_le;
-use oakdns_proto::types::{CLASS_IN, OPCODE_NOTIFY, OPCODE_QUERY};
-use oakdns_proto::{Edns, Header, Message, RData, Rcode, Record, RecordType, name};
-use oakdns_resolver::Resolver;
+use flintdns_proto::dnssec::Security;
+use flintdns_proto::message::{MAX_MESSAGE_LEN, MIN_UDP_PAYLOAD, peek_header};
+use flintdns_proto::time::serial_le;
+use flintdns_proto::types::{CLASS_IN, OPCODE_NOTIFY, OPCODE_QUERY};
+use flintdns_proto::{Edns, Header, Message, RData, Rcode, Record, RecordType, name};
+use flintdns_resolver::Resolver;
 
 use crate::acl::Acl;
 use crate::authority::{Zone, ZoneSet};

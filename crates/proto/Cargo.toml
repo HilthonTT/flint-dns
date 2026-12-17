@@ -1,6 +1,6 @@
 [package]
-name = "oakdns-proto"
-description = "DNS wire protocol and DNSSEC primitives for the oakdns DNS server"
+name = "flintdns-proto"
+description = "DNS wire protocol and DNSSEC primitives for the flintdns DNS server"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

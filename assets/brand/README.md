@@ -1,12 +1,12 @@
 # Brand
 
-Sticker-style bubble lettering in an acorn amber, drawn to match
+Sticker-style bubble lettering in flint gray on black, with orange sparks as the only warm accent, drawn to match
 [yomimi](https://github.com/HilthonTT/yomimi) and [otakrawl](https://github.com/HilthonTT/otakrawl).
-The badge holds an acorn with a keyhole: DNS, rooted in trust.
+The badge holds a knapped flint with a keyhole, striking sparks: DNS, struck from trust.
 
 | File | Use |
 |---|---|
-| `logo.svg` / `logo.png` | Wordmark with the オークディーエヌエス subtitle (README, website) |
+| `logo.svg` / `logo.png` | Wordmark with the フリントディーエヌエス subtitle (README, website) |
 | `banner.svg` / `banner.png` | README banner, 2400 × 1260 |
 | `mark.svg` / `mark.png` | Icon, with the white sticker edge |
 | `mark-flat.svg` | Small sizes (favicon), no sticker edge |

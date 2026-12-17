@@ -1,4 +1,4 @@
-"""Generate oakdns's sticker-style brand art: logo, mark and README banner.
+"""Generate flintdns's sticker-style brand art: logo, mark and README banner.
 
 The letters are real glyph outlines (M PLUS Rounded 1c ExtraBold for the Latin
 wordmark, M PLUS Rounded 1c Black for the katakana), so the SVGs need no fonts
@@ -23,10 +23,12 @@ import struct
 import subprocess
 from pathlib import Path
 
-FILL, LINE, DEPTH, GLOSS = "#ffc27a", "#f07f1d", "#9c4310", "#ffffff"
+# Gray flint letters on black; the sparks are the only warm accent.
+FILL, LINE, DEPTH, GLOSS = "#c9cdd3", "#4a4e56", "#1b1d21", "#ffffff"
 STICKER, SHADOW = "#ffffff", "#3a3d44"
-LEAF, LEAF_LINE = "#7ddc8a", "#2f9e4f"
-WORD, KANA = "oakdns", "オークディーエヌエス"
+SPARK, SPARK_LINE, SPARK_DEEP = "#ffd25e", "#f07f1d", "#9c4310"
+STONE, STONE_LIGHT, STONE_DARK = "#4b4f57", "#7c818a", "#1b1d21"
+WORD, KANA = "flintdns", "フリントディーエヌエス"
 
 
 # ---- glyph outlines --------------------------------------------------------------
@@ -250,59 +252,62 @@ def star(cx: float, cy: float, r: float, inner: float = 0.5, rot: float = -90) -
     return "M" + " L".join(pts) + " Z"
 
 
-# Acorn and oak-leaf parts, drawn around (0, 0) at about 130 units tall.
-NUT = "M-40 -2 C-42 40 -18 64 0 76 C18 64 42 40 40 -2 Z"
-CAP = "M-54 -2 C-54 -42 54 -42 54 -2 C54 8 -54 8 -54 -2 Z"
-STEM = "M-2 -32 C-3 -42 -1 -50 4 -56"
-LEAF_SHAPE = "M6 -42 C18 -70 52 -74 66 -62 C58 -38 28 -30 6 -42 Z"
-OAK_LEAF = (
-    "M0 -62 Q-26 -60 -20 -40 Q-44 -38 -34 -16 Q-56 -6 -34 10 Q-46 30 -18 32 Q-16 50 0 46 "
-    "Q16 50 18 32 Q46 30 34 10 Q56 -6 34 -16 Q44 -38 20 -40 Q26 -60 0 -62 Z"
-)
-CAP_DARK = "#6b2c0a"
+# A knapped flint, drawn around (0, 0) at about 136 units tall, and a spark.
+FLINT = "M-4 -68 L30 -44 L46 -4 L36 38 L6 66 L-26 56 L-46 22 L-40 -24 Z"
+FACETS = "M-4 -68 L-8 -26 L-40 -24 M-8 -26 L14 -12 L46 -4 M14 -12 L10 30 L36 38 M10 30 L-20 24 L-46 22 M-20 24 L-26 56 M10 30 L6 66"
+SPARKLE = "M0 -60 Q6 -6 60 0 Q6 6 0 60 Q-6 6 -60 0 Q-6 -6 0 -60 Z"
 
 
-def acorn(cx: float, cy: float, s: float, rot: float = 0) -> str:
-    """A chubby acorn whose nut has a keyhole: DNS you can trust."""
+def spark(cx: float, cy: float, s: float, rot: float = 0) -> str:
+    """A small four-point spark (no sticker backing)."""
+    return (
+        f'<g transform="translate({cx:.1f} {cy:.1f}) rotate({rot}) scale({s:.3f})">'
+        f'<path d="{SPARKLE}" fill="{SPARK}" stroke="{SPARK_LINE}" stroke-width="{8 / s * 0.5:.1f}" '
+        'stroke-linejoin="round"/></g>'
+    )
+
+
+def flint(cx: float, cy: float, s: float, rot: float = 0) -> str:
+    """A knapped flint with a keyhole, striking sparks: DNS you can trust."""
     sw = 7
     return (
         f'<g transform="translate({cx:.1f} {cy:.1f}) rotate({rot}) scale({s:.3f})" '
         'stroke-linejoin="round" stroke-linecap="round">'
-        f'<path d="{LEAF_SHAPE}" fill="{LEAF}" stroke="{LEAF_LINE}" stroke-width="{sw}"/>'
-        f'<path d="M14 -46 C28 -56 44 -60 58 -60" fill="none" stroke="{LEAF_LINE}" stroke-width="4"/>'
-        f'<path d="{STEM}" fill="none" stroke="{CAP_DARK}" stroke-width="10"/>'
-        f'<path d="{NUT}" fill="{DEPTH}" stroke="{DEPTH}" stroke-width="{sw}" transform="translate(0 6)"/>'
-        f'<path d="{NUT}" fill="{FILL}" stroke="{LINE}" stroke-width="{sw}"/>'
-        f'<path d="M-24 14 C-24 30 -16 44 -8 52" fill="none" stroke="{GLOSS}" stroke-width="7" opacity="0.9"/>'
-        f'<circle cx="4" cy="24" r="9" fill="{DEPTH}"/>'
-        f'<path d="M-1 27 L9 27 L12 47 L-4 47 Z" fill="{DEPTH}"/>'
-        f'<path d="{CAP}" fill="{CAP_DARK}" stroke="{CAP_DARK}" stroke-width="{sw}" transform="translate(0 5)"/>'
-        f'<path d="{CAP}" fill="{DEPTH}" stroke="{CAP_DARK}" stroke-width="{sw}"/>'
-        f'<path d="M-34 -12 L-16 -26 M-8 -10 L10 -28 M18 -10 L36 -24" fill="none" stroke="{CAP_DARK}" '
-        'stroke-width="5"/>'
-        f'<path d="M-38 -16 C-32 -26 -22 -31 -12 -32" fill="none" stroke="{GLOSS}" stroke-width="6" opacity="0.6"/>'
+        f'<path d="{FLINT}" fill="{STONE_DARK}" stroke="{STONE_DARK}" stroke-width="{sw}" transform="translate(0 7)"/>'
+        f'<path d="{FLINT}" fill="{STONE}" stroke="{STONE_DARK}" stroke-width="{sw}"/>'
+        f'<path d="M-4 -68 L-8 -26 L-40 -24 Z" fill="{STONE_LIGHT}"/>'
+        f'<path d="M-8 -26 L14 -12 L46 -4 L30 -44 L-4 -68 Z" fill="{STONE_LIGHT}" opacity="0.55"/>'
+        f'<path d="{FACETS}" fill="none" stroke="{STONE_DARK}" stroke-width="4" opacity="0.7"/>'
+        f'<path d="{FLINT}" fill="none" stroke="{STONE_DARK}" stroke-width="{sw}"/>'
+        f'<path d="M-30 -20 L-34 12" fill="none" stroke="{GLOSS}" stroke-width="6" opacity="0.8"/>'
+        f'<circle cx="2" cy="10" r="11" fill="{STONE_DARK}"/>'
+        f'<path d="M-4 14 L8 14 L12 38 L-8 38 Z" fill="{STONE_DARK}"/>'
         "</g>"
     )
 
 
 def badge(cx: float, cy: float, r: float, sticker: bool = True) -> str:
-    """Scalloped badge holding the keyhole acorn."""
+    """Scalloped badge holding the keyhole flint and its sparks."""
     ring, inner = scallop(cx, cy, r), scallop(cx, cy, r * 0.8, amp=r * 0.04)
     s = []
     if sticker:
         s.append(f'<path d="{scallop(cx, cy, r + 22, amp=0)}" fill="{SHADOW}" transform="translate(8 14)"/>')
         s.append(f'<path d="{scallop(cx, cy, r + 22, amp=0)}" fill="{STICKER}"/>')
+    k = r / 165
     s += [
         f'<path d="{ring}" fill="#7d8494" transform="translate(0 9)"/>',
         f'<path d="{ring}" fill="#d4d7e0" stroke="#7d8494" stroke-width="6" stroke-linejoin="round"/>',
-        f'<path d="{inner}" fill="#fff1df" stroke="{LINE}" stroke-width="6" stroke-linejoin="round"/>',
-        acorn(cx - r * 0.04, cy + r * 0.02, r / 165, rot=10),
+        f'<path d="{inner}" fill="#f1f2f4" stroke="{LINE}" stroke-width="6" stroke-linejoin="round"/>',
+        flint(cx - r * 0.14, cy + r * 0.08, k * 1.3, rot=-14),
+        spark(cx + r * 0.36, cy - r * 0.3, k * 0.5, rot=10),
+        spark(cx + r * 0.5, cy + r * 0.12, k * 0.3, rot=-8),
+        spark(cx + r * 0.12, cy - r * 0.54, k * 0.28, rot=20),
     ]
     return "\n".join(s)
 
 
-def star_sticker(cx: float, cy: float, r: float) -> str:
-    p = star(cx, cy, r)
+def shape_sticker(p: str, fill: str = SPARK, line: str = SPARK_LINE, deep: str = SPARK_DEEP) -> str:
+    """Any closed path in the sticker build: shadow, white edge, depth, then the glossy face."""
     return "\n".join(
         [
             (
@@ -311,35 +316,33 @@ def star_sticker(cx: float, cy: float, r: float) -> str:
             ),
             f'<path d="{p}" fill="{STICKER}" stroke="{STICKER}" stroke-width="30" stroke-linejoin="round"/>',
             (
-                f'<path d="{p}" fill="{DEPTH}" stroke="{DEPTH}" stroke-width="8" stroke-linejoin="round" '
+                f'<path d="{p}" fill="{deep}" stroke="{deep}" stroke-width="8" stroke-linejoin="round" '
                 'transform="translate(0 5)"/>'
             ),
-            f'<path d="{p}" fill="{FILL}" stroke="{LINE}" stroke-width="8" stroke-linejoin="round"/>',
+            f'<path d="{p}" fill="{fill}" stroke="{line}" stroke-width="8" stroke-linejoin="round"/>',
         ]
     )
 
 
-def leaf_sticker(cx: float, cy: float, s: float, rot: float) -> str:
-    """An oak leaf in the same sticker build as the stars."""
-    t = f"translate({cx:.1f} {cy:.1f}) rotate({rot}) scale({s:.3f})"
-    j = 'stroke-linejoin="round"'
-    return "\n".join(
-        [
-            (
-                f'<g transform="translate(5 9) {t}"><path d="{OAK_LEAF}" fill="{SHADOW}" stroke="{SHADOW}" '
-                f'stroke-width="{30 / s:.0f}" {j}/></g>'
-            ),
-            (
-                f'<g transform="{t}"><path d="{OAK_LEAF}" fill="{STICKER}" stroke="{STICKER}" '
-                f'stroke-width="{30 / s:.0f}" {j}/>'
-                f'<path d="{OAK_LEAF}" fill="{LEAF_LINE}" stroke="{LEAF_LINE}" stroke-width="{8 / s:.0f}" {j} '
-                f'transform="translate(0 {5 / s:.0f})"/>'
-                f'<path d="{OAK_LEAF}" fill="{LEAF}" stroke="{LEAF_LINE}" stroke-width="{8 / s:.0f}" {j}/>'
-                f'<path d="M0 -46 V64" fill="none" stroke="{LEAF_LINE}" stroke-width="{6 / s:.0f}" '
-                'stroke-linecap="round"/></g>'
-            ),
-        ]
-    )
+def star_sticker(cx: float, cy: float, r: float) -> str:
+    return shape_sticker(star(cx, cy, r))
+
+
+def spark_sticker(cx: float, cy: float, r: float, rot: float = 0) -> str:
+    """A big four-point spark, in the same sticker build as the star."""
+    t = math.radians(rot)
+    pts = []
+    for i in range(4):
+        a = t + i * math.pi / 2
+        tip = (cx + r * math.cos(a), cy + r * math.sin(a))
+        mid = a + math.pi / 4
+        ctl = (cx + r * 0.12 * math.cos(mid), cy + r * 0.12 * math.sin(mid))
+        pts.append((tip, ctl))
+    d = f"M{pts[0][0][0]:.1f} {pts[0][0][1]:.1f}"
+    for i in range(4):
+        (_, ctl), (nxt, _) = pts[i], pts[(i + 1) % 4]
+        d += f" Q{ctl[0]:.1f} {ctl[1]:.1f} {nxt[0]:.1f} {nxt[1]:.1f}"
+    return shape_sticker(d + " Z")
 
 
 # ---- bubble letters ------------------------------------------------------------------
@@ -405,7 +408,7 @@ def bubble(
     return "\n".join(out)
 
 
-def svg(w: float, h: float, body: str, title: str = "oakdns") -> str:
+def svg(w: float, h: float, body: str, title: str = "flintdns") -> str:
     return (
         f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {w:.0f} {h:.0f}" '
         f'width="{w:.0f}" height="{h:.0f}" role="img" aria-label="{title}">\n{body}\n</svg>\n'
@@ -413,10 +416,15 @@ def svg(w: float, h: float, body: str, title: str = "oakdns") -> str:
 
 
 # ---- assets --------------------------------------------------------------------------
+# Where each letter's gloss goes: "f", "l", "i" and "t" get it on the stem, "d" on its
+# ascender (the usual spot would land on the bowl's edge).
+SHINE = [(0.62, 0.1), (0.5, 0.1), (0.5, 0.42), (0.2, 0.16), (0.42, 0.2), (0.84, 0.1), (0.2, 0.16), (0.2, 0.16)]
+
+
 def wordmark(latin: Glyphs, kana: Glyphs) -> tuple[str, float, float]:
-    """The full logo: bubbly ``oakdns``, katakana under it, the acorn badge, a star and an oak leaf."""
+    """The full logo: bubbly ``flintdns``, katakana under it, the flint badge, a star and a spark."""
     letters = latin.run(WORD, 200, 70, 236, tracking=6)
-    jitter = [(-6, 2), (4, -4), (-3, 4), (5, -3), (-4, 2), (4, -3)]
+    jitter = [(-6, 2), (4, -4), (-3, 4), (5, -3), (-4, 2), (4, -3), (-5, 3), (3, -2)]
     x0, x1 = width(letters)
     kanas = kana.run(KANA, 50, 0, 0)
     k0, k1 = width(kanas)
@@ -426,9 +434,9 @@ def wordmark(latin: Glyphs, kana: Glyphs) -> tuple[str, float, float]:
     body = "\n".join(
         [
             # The gloss on "d" goes on its stem: the usual spot is the bowl's edge.
-            bubble(letters, jitter, line=15, pad=46, depth=10, shine_at=[(0.2, 0.16)] * 3 + [(0.84, 0.1)] + [(0.2, 0.16)] * 2),
+            bubble(letters, jitter, line=15, pad=46, depth=10, shine_at=SHINE),
             star_sticker(x0 + 26, 50, 22),
-            leaf_sticker(x1 - 4, 52, 0.5, 24),
+            spark_sticker(x1 - 4, 56, 40, 12),
             bubble(kanas, [(0, 0)] * len(kanas), line=10, pad=22, depth=5, gloss=False, fill=LINE, edge=LINE),
             badge(x1 + 96, 252, 72),
         ]
@@ -437,13 +445,13 @@ def wordmark(latin: Glyphs, kana: Glyphs) -> tuple[str, float, float]:
 
 
 def mark(latin: Glyphs, flat: bool = False) -> str:
-    """Square icon: one bubble ``o`` and the acorn badge."""
-    c = latin.run("o", 520, 0, 0)[0]
-    dx, dy = 230 - c["cx"], 220 - c["cy"]
-    c = latin.run("o", 520, dx, dy)
+    """Square icon: one bubble ``f`` and the flint badge."""
+    c = latin.run("f", 520, 0, 0)[0]
+    dx, dy = 210 - c["cx"], 230 - c["cy"]
+    c = latin.run("f", 520, dx, dy)
     body = (
         f'<g transform="rotate(-8 256 256)">'
-        f"{bubble(c, [(0, 0)], line=22, pad=0 if flat else 70, depth=14, sticker=not flat)}</g>\n"
+        f"{bubble(c, [(0, 0)], line=22, pad=0 if flat else 70, depth=14, sticker=not flat, shine_at=[SHINE[0]])}</g>\n"
         f"{badge(380, 380, 92, sticker=not flat)}"
     )
     if not flat:
@@ -452,20 +460,20 @@ def mark(latin: Glyphs, flat: bool = False) -> str:
 
 
 def banner(word: str, ww: float, wh: float) -> str:
-    """README banner: the wordmark on a dark-to-amber gradient with a faint icon pattern."""
+    """README banner: the wordmark on a black-to-charcoal gradient with a faint icon pattern."""
     BW, BH = 2400, 1260
 
-    def p_acorn(x: float, y: float) -> str:
+    def p_flint(x: float, y: float) -> str:
         return (
-            f'<g transform="translate({x} {y}) scale(0.62)" fill="none" stroke-width="12" '
-            f'stroke-linejoin="round" stroke-linecap="round"><path d="{NUT}"/><path d="{CAP}"/>'
-            f'<path d="{STEM}"/></g>'
+            f'<g transform="translate({x} {y}) scale(0.6)" fill="none" stroke-width="13" '
+            f'stroke-linejoin="round" stroke-linecap="round"><path d="{FLINT}"/>'
+            '<path d="M-4 -68 L-8 -26 L-40 -24 M-8 -26 L14 -12 L46 -4 M14 -12 L10 30 L-20 24"/></g>'
         )
 
-    def p_leaf(x: float, y: float) -> str:
+    def p_bolt(x: float, y: float) -> str:
         return (
-            f'<g transform="translate({x} {y}) scale(0.78)" fill="none" stroke-width="10" '
-            f'stroke-linejoin="round" stroke-linecap="round"><path d="{OAK_LEAF}"/><path d="M0 -44 V66"/></g>'
+            f'<path d="M{x + 8} {y - 46} L{x - 22} {y + 6} H{x + 2} L{x - 8} {y + 46} L{x + 24} {y - 8} '
+            f'H{x} Z" fill="none" stroke-width="8" stroke-linejoin="round"/>'
         )
 
     def p_globe(x: float, y: float) -> str:
@@ -494,7 +502,7 @@ def banner(word: str, ww: float, wh: float) -> str:
             f'Q{x} {y} {x} {y - r} Z" fill="none" stroke-width="8" stroke-linejoin="round"/>'
         )
 
-    pattern = [p_acorn, p_globe, p_star, p_leaf, p_key, p_sparkle]
+    pattern = [p_flint, p_globe, p_star, p_bolt, p_key, p_sparkle]
     icons, k = [], 0
     for row in range(6):
         for col in range(9):
@@ -506,7 +514,7 @@ def banner(word: str, ww: float, wh: float) -> str:
     tx, ty = (BW - ww * scale) / 2, (BH - wh * scale) / 2 + 10
     body = f"""<defs>
 <linearGradient id="bg" x1="0" y1="0" x2="0" y2="1">
-<stop offset="0" stop-color="#111113"/><stop offset="0.45" stop-color="#2a1a10"/><stop offset="1" stop-color="#b0540f"/>
+<stop offset="0" stop-color="#0a0a0b"/><stop offset="0.55" stop-color="#18191c"/><stop offset="1" stop-color="#3a3c41"/>
 </linearGradient>
 <clipPath id="r"><rect width="{BW}" height="{BH}" rx="120"/></clipPath>
 </defs>
@@ -515,7 +523,7 @@ def banner(word: str, ww: float, wh: float) -> str:
 <g stroke="#ffffff" opacity="0.09">{"".join(icons)}</g>
 <g transform="translate({tx:.0f} {ty:.0f}) scale({scale:.3f})">{word}</g>
 </g>"""
-    return svg(BW, BH, body, "oakdns: DNS, rooted in trust")
+    return svg(BW, BH, body, "flintdns: DNS, struck from trust")
 
 
 def render_png(svg_path: Path, png_path: Path, scale: float, browser: str) -> None:

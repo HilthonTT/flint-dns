@@ -9,7 +9,9 @@ use flintdns_proto::dnssec::Security;
 use flintdns_proto::message::{MAX_MESSAGE_LEN, MIN_UDP_PAYLOAD, peek_header};
 use flintdns_proto::time::serial_le;
 use flintdns_proto::types::{CLASS_IN, OPCODE_NOTIFY, OPCODE_QUERY};
-use flintdns_proto::{Edns, Header, Message, RData, Rcode, Record, RecordType, name};
+use flintdns_proto::{
+    Edns, ExtendedError, Header, Message, RData, Rcode, Record, RecordType, name,
+};
 use flintdns_resolver::Resolver;
 
 use crate::acl::Acl;
@@ -369,6 +371,14 @@ impl Handler {
 
         if !req.header.recursion_desired || !self.recursion_allowed(client) {
             resp.set_rcode(Rcode::REFUSED);
+            let why = if self.resolver.is_none() {
+                ExtendedError::new(ExtendedError::NOT_AUTHORITATIVE, "recursion is disabled")
+            } else if !self.recursion_acl.allows(client) {
+                ExtendedError::new(ExtendedError::PROHIBITED, "recursion not allowed")
+            } else {
+                ExtendedError::new(ExtendedError::NOT_AUTHORITATIVE, "recursion not desired")
+            };
+            add_ede(&mut resp, &why);
             return resp;
         }
         let resolver = self
@@ -382,7 +392,16 @@ impl Handler {
                 if answer.security == Security::Bogus && !cd {
                     tracing::info!(%client, qname = %name::fqdn(qname), %qtype, "bogus answer, SERVFAIL");
                     resp.set_rcode(Rcode::SERVFAIL);
+                    let why = answer
+                        .ede
+                        .unwrap_or_else(|| ExtendedError::new(ExtendedError::DNSSEC_BOGUS, ""));
+                    add_ede(&mut resp, &why);
                     return resp;
+                }
+                if answer.security != Security::Bogus
+                    && let Some(ede) = &answer.ede
+                {
+                    add_ede(&mut resp, ede);
                 }
                 resp.set_rcode(answer.rcode);
                 resp.header.authentic_data = answer.security == Security::Secure
@@ -395,9 +414,29 @@ impl Handler {
             Err(e) => {
                 tracing::debug!(%client, qname = %name::fqdn(qname), %qtype, error = %e, "resolution failed");
                 resp.set_rcode(Rcode::SERVFAIL);
+                add_ede(&mut resp, &failure_ede(&e.to_string()));
             }
         }
         resp
+    }
+}
+
+/// Adds an Extended DNS Error (RFC 8914) for clients that use EDNS.
+fn add_ede(resp: &mut Message, ede: &ExtendedError) {
+    if let Some(edns) = &mut resp.edns {
+        edns.push_extended_error(ede);
+    }
+}
+
+/// The Extended DNS Error for a failed resolution.
+fn failure_ede(error: &str) -> ExtendedError {
+    let unreachable = ["timed out", "no reachable", "no name servers", "answered"];
+    if unreachable.iter().any(|s| error.contains(s)) {
+        ExtendedError::new(ExtendedError::NO_REACHABLE_AUTHORITY, "")
+    } else if error.contains("i/o error") {
+        ExtendedError::new(ExtendedError::NETWORK_ERROR, "")
+    } else {
+        ExtendedError::new(ExtendedError::OTHER, error)
     }
 }
 
@@ -432,4 +471,44 @@ fn formerr_for(data: &[u8]) -> Option<Vec<u8>> {
     };
     resp.set_rcode(Rcode::FORMERR);
     resp.to_bytes(MIN_UDP_PAYLOAD as usize).ok()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn resolution_failures_map_to_extended_errors() {
+        let code = |e: &str| failure_ede(e).code;
+        assert_eq!(code("timed out"), ExtendedError::NO_REACHABLE_AUTHORITY);
+        assert_eq!(
+            code("resolution failed: no reachable name servers for example."),
+            ExtendedError::NO_REACHABLE_AUTHORITY
+        );
+        assert_eq!(code("i/o error: refused"), ExtendedError::NETWORK_ERROR);
+        let other = failure_ede("resolution failed: query budget exhausted");
+        assert_eq!(other.code, ExtendedError::OTHER);
+        assert!(other.text.contains("budget"));
+    }
+
+    #[tokio::test]
+    async fn refusals_say_why() {
+        let handler = Handler::new(ZoneSet::default(), None, Acl::default(), 1232);
+        let mut req = Message::query(
+            1,
+            "example.com",
+            RecordType::A,
+            Some(Edns::new(1232, false)),
+        );
+        req.header.recursion_desired = true;
+        let resp = handler.respond(&req, "192.0.2.1".parse().unwrap()).await;
+        assert_eq!(resp.rcode(), Rcode::REFUSED);
+        let edes = resp.edns.unwrap().extended_errors();
+        assert_eq!(edes[0].code, ExtendedError::NOT_AUTHORITATIVE);
+
+        // Clients without EDNS get no options.
+        req.edns = None;
+        let resp = handler.respond(&req, "192.0.2.1".parse().unwrap()).await;
+        assert!(resp.edns.is_none());
+    }
 }

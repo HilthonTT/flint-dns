@@ -20,6 +20,7 @@ All notable changes to this project are documented here. The format follows
 - Aggressive use of validated NSEC/NSEC3 records (RFC 8198, `recursion.aggressive_nsec`).
 - Query coalescing: concurrent identical questions share one resolution.
 - Prometheus metrics at `/metrics` and a `/health` probe (`server.metrics_listen`).
+- Extended DNS Errors (RFC 8914) on SERVFAIL and REFUSED responses to EDNS clients: which DNSSEC check failed (for example *DNSKEY Missing*, *RRSIGs Missing*, *NSEC Missing*, *Signature Expired*), *No Reachable Authority* when no upstream server answered, and *Prohibited* when recursion isn't allowed.
 - Fuzz targets (`fuzz/`) for the message parser, zone file parser, names and the request handler, with a smoke run in CI.
 
 ### Changed

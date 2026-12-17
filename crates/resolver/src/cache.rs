@@ -10,7 +10,7 @@ use std::sync::Mutex;
 use std::time::Instant;
 
 use flintdns_proto::dnssec::Security;
-use flintdns_proto::{Rcode, Record, RecordType};
+use flintdns_proto::{ExtendedError, Rcode, Record, RecordType};
 
 use crate::lru::Lru;
 
@@ -49,6 +49,8 @@ pub struct CachedAnswer {
     pub answers: Vec<Record>,
     pub authorities: Vec<Record>,
     pub security: Security,
+    /// Why the answer is what it is (RFC 8914), e.g. why it is bogus.
+    pub ede: Option<ExtendedError>,
 }
 
 struct Entry {
@@ -187,6 +189,7 @@ mod tests {
             answers: vec![Record::new("a.test", ttl, RData::A(Ipv4Addr::LOCALHOST))],
             authorities: vec![],
             security: Security::Insecure,
+            ede: None,
         }
     }
 
@@ -225,6 +228,7 @@ mod tests {
             answers: vec![],
             authorities: vec![soa],
             security: Security::Insecure,
+            ede: None,
         };
         assert_eq!(cache.ttl_for(&answer), Some(30));
 

@@ -43,6 +43,54 @@ impl Question {
     }
 }
 
+/// EDNS option code of an Extended DNS Error (RFC 8914).
+pub const OPTION_EDE: u16 = 15;
+
+/// An Extended DNS Error (RFC 8914): why a response is what it is,
+/// typically why it is SERVFAIL or REFUSED.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct ExtendedError {
+    pub code: u16,
+    /// Optional human-readable detail ("EXTRA-TEXT").
+    pub text: String,
+}
+
+impl ExtendedError {
+    pub const OTHER: u16 = 0;
+    pub const STALE_ANSWER: u16 = 3;
+    pub const DNSSEC_BOGUS: u16 = 6;
+    pub const SIGNATURE_EXPIRED: u16 = 7;
+    pub const SIGNATURE_NOT_YET_VALID: u16 = 8;
+    pub const DNSKEY_MISSING: u16 = 9;
+    pub const RRSIGS_MISSING: u16 = 10;
+    pub const NSEC_MISSING: u16 = 12;
+    pub const PROHIBITED: u16 = 18;
+    pub const NOT_AUTHORITATIVE: u16 = 20;
+    pub const NO_REACHABLE_AUTHORITY: u16 = 22;
+    pub const NETWORK_ERROR: u16 = 23;
+
+    pub fn new(code: u16, text: impl Into<String>) -> ExtendedError {
+        ExtendedError {
+            code,
+            text: text.into(),
+        }
+    }
+
+    fn encode(&self) -> Vec<u8> {
+        let mut data = self.code.to_be_bytes().to_vec();
+        data.extend_from_slice(self.text.as_bytes());
+        data
+    }
+
+    fn decode(data: &[u8]) -> Option<ExtendedError> {
+        let (code, text) = data.split_first_chunk::<2>()?;
+        Some(ExtendedError {
+            code: u16::from_be_bytes(*code),
+            text: String::from_utf8_lossy(text).into_owned(),
+        })
+    }
+}
+
 /// EDNS(0) pseudo-record contents.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Edns {
@@ -50,7 +98,7 @@ pub struct Edns {
     pub ext_rcode: u8,
     pub version: u8,
     pub dnssec_ok: bool,
-    /// Raw option TLVs; we don't interpret any options.
+    /// Raw option TLVs (see [`Edns::options`]).
     pub options: Vec<u8>,
 }
 
@@ -63,6 +111,39 @@ impl Edns {
             dnssec_ok,
             options: Vec::new(),
         }
+    }
+
+    /// The options as (code, data) pairs. A truncated trailing option is
+    /// ignored.
+    pub fn options(&self) -> impl Iterator<Item = (u16, &[u8])> {
+        let mut rest = self.options.as_slice();
+        std::iter::from_fn(move || {
+            let (head, tail) = rest.split_first_chunk::<4>()?;
+            let code = u16::from_be_bytes([head[0], head[1]]);
+            let len = u16::from_be_bytes([head[2], head[3]]) as usize;
+            let data = tail.get(..len)?;
+            rest = &tail[len..];
+            Some((code, data))
+        })
+    }
+
+    pub fn push_option(&mut self, code: u16, data: &[u8]) {
+        self.options.extend_from_slice(&code.to_be_bytes());
+        self.options
+            .extend_from_slice(&(data.len().min(u16::MAX as usize) as u16).to_be_bytes());
+        self.options
+            .extend_from_slice(&data[..data.len().min(u16::MAX as usize)]);
+    }
+
+    pub fn extended_errors(&self) -> Vec<ExtendedError> {
+        self.options()
+            .filter(|(code, _)| *code == OPTION_EDE)
+            .filter_map(|(_, data)| ExtendedError::decode(data))
+            .collect()
+    }
+
+    pub fn push_extended_error(&mut self, ede: &ExtendedError) {
+        self.push_option(OPTION_EDE, &ede.encode());
     }
 
     fn from_record(rec: Record) -> Result<Edns> {
@@ -276,6 +357,29 @@ mod tests {
         assert_eq!(parsed.edns, msg.edns);
         assert!(parsed.dnssec_ok());
         assert!(parsed.header.recursion_desired);
+    }
+
+    #[test]
+    fn extended_errors_round_trip() {
+        let mut msg = sample();
+        let edns = msg.edns.as_mut().unwrap();
+        edns.push_option(10, &[1, 2, 3, 4, 5, 6, 7, 8]); // a cookie
+        edns.push_extended_error(&ExtendedError::new(ExtendedError::DNSSEC_BOGUS, "bad sig"));
+        edns.push_extended_error(&ExtendedError::new(ExtendedError::STALE_ANSWER, ""));
+        let parsed = Message::from_bytes(&msg.to_bytes(MAX_MESSAGE_LEN).unwrap()).unwrap();
+        let edns = parsed.edns.unwrap();
+        assert_eq!(
+            edns.extended_errors(),
+            vec![ExtendedError::new(6, "bad sig"), ExtendedError::new(3, ""),]
+        );
+        assert_eq!(edns.options().count(), 3);
+
+        // Truncated or short options are skipped, not trusted.
+        let broken = Edns {
+            options: vec![0, 15, 0, 1, 0, 0, 15, 0, 9, 1],
+            ..Edns::new(1232, false)
+        };
+        assert!(broken.extended_errors().is_empty());
     }
 
     #[test]

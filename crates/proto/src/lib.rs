@@ -16,7 +16,7 @@ pub mod zonefile;
 
 pub use error::{Error, Result};
 pub use header::Header;
-pub use message::{Edns, Message, Question};
+pub use message::{Edns, ExtendedError, Message, Question};
 pub use rdata::RData;
 pub use record::Record;
 pub use types::{Rcode, RecordType};

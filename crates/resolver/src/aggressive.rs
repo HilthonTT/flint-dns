@@ -241,6 +241,7 @@ impl NsecCache {
             answers: Vec::new(),
             authorities,
             security: Security::Secure,
+            ede: None,
         })
     }
 
@@ -298,6 +299,7 @@ mod tests {
             answers: vec![],
             authorities,
             security: Security::Secure,
+            ede: None,
         }
     }
 

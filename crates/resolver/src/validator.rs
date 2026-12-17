@@ -8,7 +8,7 @@ use std::time::{Duration, Instant};
 
 use flintdns_proto::dnssec::{Security, crypto, denial, now, verify};
 use flintdns_proto::rdata::{Dnskey, Ds, Rrsig};
-use flintdns_proto::{RData, Rcode, Record, RecordType, name};
+use flintdns_proto::{ExtendedError, RData, Rcode, Record, RecordType, name};
 
 use crate::recursor::{Ctx, Resolver};
 
@@ -135,6 +135,10 @@ impl Resolver {
     ) -> Security {
         if !denial::wildcard_answer_proven(authorities, owner, labels) {
             tracing::debug!(owner = %name::fqdn(owner), "wildcard answer without a no-closer-match proof");
+            ctx.bogus(
+                ExtendedError::NSEC_MISSING,
+                format!("no proof that {} has no closer match", name::fqdn(owner)),
+            );
             return Security::Bogus;
         }
         let mut security = Security::Secure;
@@ -202,17 +206,28 @@ impl Resolver {
                 ZoneTrust::Insecure => Security::Insecure,
                 ZoneTrust::Secure(_) if sigs.is_empty() => {
                     tracing::debug!(owner = %name::fqdn(owner), %rtype, "missing RRSIG in signed zone");
+                    ctx.bogus(
+                        ExtendedError::RRSIGS_MISSING,
+                        format!("no RRSIG for {} {rtype}", name::fqdn(owner)),
+                    );
                     Security::Bogus
                 }
                 // A zone with a supported DS algorithm must carry signatures
                 // we can check (zone_trust reports zones whose DS set uses
                 // only unsupported algorithms as Insecure, per RFC 4035 5.2).
-                ZoneTrust::Secure(_) | ZoneTrust::Bogus => Security::Bogus,
+                ZoneTrust::Secure(_) | ZoneTrust::Bogus => {
+                    ctx.bogus(
+                        ExtendedError::DNSSEC_BOGUS,
+                        format!("no usable RRSIG for {} {rtype}", name::fqdn(owner)),
+                    );
+                    Security::Bogus
+                }
             };
             return (security, None);
         }
 
         let now = now();
+        let mut last_error: Option<String> = None;
         for sig in supported {
             if !name::is_subdomain(owner, &sig.signer_name) {
                 continue;
@@ -233,13 +248,21 @@ impl Resolver {
                                 return (Security::Secure, wildcard.then_some(sig.labels));
                             }
                             Err(e) => {
-                                tracing::debug!(owner = %name::fqdn(owner), %rtype, error = %e, "RRSIG rejected")
+                                tracing::debug!(owner = %name::fqdn(owner), %rtype, error = %e, "RRSIG rejected");
+                                last_error = Some(e);
                             }
                         }
                     }
                 }
             }
         }
+        let code = match last_error.as_deref() {
+            Some("signature expired") => ExtendedError::SIGNATURE_EXPIRED,
+            Some("signature not yet valid") => ExtendedError::SIGNATURE_NOT_YET_VALID,
+            _ => ExtendedError::DNSSEC_BOGUS,
+        };
+        let why = last_error.unwrap_or_else(|| "no trusted key for its RRSIGs".into());
+        ctx.bogus(code, format!("{} {rtype}: {why}", name::fqdn(owner)));
         (Security::Bogus, None)
     }
 
@@ -308,6 +331,10 @@ impl Resolver {
             Security::Secure
         } else {
             tracing::debug!(qname = %name::fqdn(qname), %qtype, %rcode, "denial of existence not proven");
+            ctx.bogus(
+                ExtendedError::NSEC_MISSING,
+                format!("no proof of {rcode} for {} {qtype}", name::fqdn(qname)),
+            );
             Security::Bogus
         }
     }
@@ -365,6 +392,10 @@ impl Resolver {
                 Ok(a) => a,
                 Err(e) => {
                     tracing::debug!(zone = %name::fqdn(zone), error = %e, "DS lookup failed");
+                    ctx.bogus(
+                        ExtendedError::DNSSEC_BOGUS,
+                        format!("DS lookup for {} failed", name::fqdn(zone)),
+                    );
                     return (ZoneTrust::Bogus, FAILURE_TTL);
                 }
             };
@@ -413,7 +444,13 @@ impl Resolver {
             .await
         {
             Ok(a) => a,
-            Err(_) => return (ZoneTrust::Bogus, FAILURE_TTL),
+            Err(_) => {
+                ctx.bogus(
+                    ExtendedError::DNSKEY_MISSING,
+                    format!("DNSKEY lookup for {} failed", name::fqdn(zone)),
+                );
+                return (ZoneTrust::Bogus, FAILURE_TTL);
+            }
         };
         let rrset = rrset_of(&answer.answers, zone, RecordType::DNSKEY);
         let keys: Vec<Dnskey> = rrset
@@ -445,6 +482,10 @@ impl Resolver {
             }
         }
         tracing::info!(zone = %name::fqdn(zone), "no DNSKEY matches the DS set");
+        ctx.bogus(
+            ExtendedError::DNSKEY_MISSING,
+            format!("no DNSKEY of {} matches its DS set", name::fqdn(zone)),
+        );
         (ZoneTrust::Bogus, BOGUS_TTL)
     }
 }

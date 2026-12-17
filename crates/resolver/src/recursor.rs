@@ -9,7 +9,9 @@ use std::time::{Duration, Instant};
 
 use flintdns_proto::dnssec::{Security, anchors};
 use flintdns_proto::rdata::Ds;
-use flintdns_proto::{Error, Message, RData, Rcode, Record, RecordType, Result, name};
+use flintdns_proto::{
+    Error, ExtendedError, Message, RData, Rcode, Record, RecordType, Result, name,
+};
 use rand::seq::SliceRandom;
 use tokio::task::JoinSet;
 
@@ -106,8 +108,21 @@ impl Default for ResolverConfig {
 }
 
 /// Per-request bookkeeping shared by every nested lookup.
+#[derive(Default)]
 pub(crate) struct Ctx {
     queries: u32,
+    /// The first DNSSEC failure seen, reported as an Extended DNS Error.
+    bogus_reason: Option<ExtendedError>,
+}
+
+impl Ctx {
+    /// Records why validation failed, unless an earlier failure (usually
+    /// the root cause) is already recorded.
+    pub(crate) fn bogus(&mut self, code: u16, text: impl Into<String>) {
+        if self.bogus_reason.is_none() {
+            self.bogus_reason = Some(ExtendedError::new(code, text));
+        }
+    }
 }
 
 pub(crate) struct Fetched {
@@ -235,7 +250,7 @@ impl Resolver {
         };
         let result = cell
             .get_or_init(|| async {
-                let mut ctx = Ctx { queries: 0 };
+                let mut ctx = Ctx::default();
                 self.resolve_inner(qname, qtype, true, 0, &mut ctx)
                     .await
                     .map_err(|e| e.to_string())
@@ -715,11 +730,17 @@ impl Resolver {
             security = security.and(next.security);
         }
 
+        let ede = (security == Security::Bogus).then(|| {
+            ctx.bogus_reason
+                .clone()
+                .unwrap_or_else(|| ExtendedError::new(ExtendedError::DNSSEC_BOGUS, ""))
+        });
         Ok(Answer {
             rcode,
             answers,
             authorities,
             security,
+            ede,
         })
     }
 }

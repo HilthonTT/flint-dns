@@ -21,7 +21,8 @@ use std::time::Duration;
 use flintdns_proto::dnssec::sign::{Denial, SigningKey, sign_zone_with};
 use flintdns_proto::dnssec::{Security, now};
 use flintdns_proto::message::MAX_MESSAGE_LEN;
-use flintdns_proto::{Edns, Message, RData, Rcode, Record, RecordType, zonefile};
+use flintdns_proto::{Edns, ExtendedError, Message, RData, Rcode, Record, RecordType, zonefile};
+use flintdns_resolver::Answer;
 use flintdns_resolver::{Resolver, ResolverConfig};
 use flintdns_server::{Acl, Handler, Server, ServerConfig, Zone, ZoneSet};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -362,6 +363,10 @@ async fn build_world() -> World {
     }
 }
 
+fn ede_code(answer: &Answer) -> Option<u16> {
+    answer.ede.as_ref().map(|e| e.code)
+}
+
 fn addresses(records: &[Record]) -> Vec<IpAddr> {
     records
         .iter()
@@ -550,6 +555,7 @@ async fn resolves_and_validates_a_private_hierarchy() {
 
     let broken = r.resolve("www.broken.test", RecordType::A).await.unwrap();
     assert_eq!(broken.security, Security::Bogus);
+    assert_eq!(ede_code(&broken), Some(ExtendedError::DNSKEY_MISSING));
 
     // An RRset without signatures inside a signed zone is rejected.
     let unsigned = r
@@ -557,10 +563,12 @@ async fn resolves_and_validates_a_private_hierarchy() {
         .await
         .unwrap();
     assert_eq!(unsigned.security, Security::Bogus);
+    assert_eq!(ede_code(&unsigned), Some(ExtendedError::RRSIGS_MISSING));
 
     // Signature stripping (downgrade) is detected because the parent has a DS.
     let stripped = r.resolve("www.stripped.test", RecordType::A).await.unwrap();
     assert_eq!(stripped.security, Security::Bogus);
+    assert!(stripped.ede.is_some());
 
     // A correctly signed wildcard expansion without its proof could be
     // replayed for names that do exist, so it is bogus.
@@ -578,6 +586,8 @@ async fn resolves_and_validates_a_private_hierarchy() {
         .await
         .unwrap();
     assert_eq!(wild.security, Security::Bogus);
+    assert_eq!(ede_code(&wild), Some(ExtendedError::NSEC_MISSING));
+    assert_eq!(www.ede, None, "secure answers carry no error");
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -641,6 +651,11 @@ async fn serves_clients_over_udp_and_tcp() {
     // Bogus data is withheld unless checking is disabled.
     let bogus = udp(w.recursive, &query("www.broken.test", RecordType::A, true)).await;
     assert_eq!(bogus.rcode(), Rcode::SERVFAIL);
+    // ... with the reason as an Extended DNS Error (RFC 8914).
+    let edes = bogus.edns.as_ref().unwrap().extended_errors();
+    assert_eq!(edes.len(), 1);
+    assert_eq!(edes[0].code, ExtendedError::DNSKEY_MISSING);
+    assert!(edes[0].text.contains("broken.test"), "{edes:?}");
     let mut cd = query("www.broken.test", RecordType::A, true);
     cd.header.checking_disabled = true;
     let unchecked = udp(w.recursive, &cd).await;
@@ -707,4 +722,13 @@ async fn refuses_recursion_to_clients_outside_the_acl() {
         .await;
     assert_eq!(resp.rcode(), Rcode::REFUSED);
     assert!(!resp.header.recursion_available);
+
+    let resp = handler
+        .respond(
+            &query("www.example.test", RecordType::A, true),
+            "192.0.2.1".parse().unwrap(),
+        )
+        .await;
+    let edes = resp.edns.unwrap().extended_errors();
+    assert_eq!(edes[0].code, ExtendedError::PROHIBITED);
 }

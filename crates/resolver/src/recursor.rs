@@ -34,6 +34,9 @@ const MAX_CNAME_CHAIN: usize = 12;
 const SERVERS_PER_STEP: usize = 4;
 /// Queries to different servers in flight at once for one question.
 const MAX_PARALLEL: usize = 3;
+/// Minimised queries per resolution before the full name is sent anyway
+/// (RFC 9156 section 2.3, MAX_MINIMISE_COUNT).
+const MAX_MINIMISE_QUERIES: usize = 10;
 const MAX_DELEGATIONS: usize = 10_000;
 
 /// IANA root server addresses (<https://www.iana.org/domains/root/servers>).
@@ -85,6 +88,8 @@ pub struct ResolverConfig {
     /// Answer from validated NSEC records already in the cache instead of
     /// asking upstream (RFC 8198).
     pub aggressive_nsec: bool,
+    /// Send each server only the labels it needs to see (RFC 9156).
+    pub qname_minimisation: bool,
     pub cache: CacheConfig,
 }
 
@@ -102,6 +107,7 @@ impl Default for ResolverConfig {
             upstream_port: 53,
             max_queries_per_request: 150,
             aggressive_nsec: true,
+            qname_minimisation: true,
             cache: CacheConfig::default(),
         }
     }
@@ -510,6 +516,12 @@ impl Resolver {
     }
 
     /// Walks down the delegation tree from the closest known zone cut.
+    ///
+    /// With QNAME minimisation (RFC 9156), each zone's servers are asked
+    /// about one more label of the name (type A) until they refer us
+    /// further down; only the servers of the zone that holds the name see
+    /// it whole. Servers that answer such queries with NXDOMAIN or an error
+    /// are asked the full question instead.
     async fn iterate(
         &self,
         qname: &str,
@@ -524,14 +536,57 @@ impl Resolver {
             qname.to_string()
         };
         let (mut zone, mut servers) = self.closest_delegation(&start);
+        let mut minimise = self.config.qname_minimisation;
+        let mut minimised = 0;
+        // The deepest name on the way to qname known to be inside `zone`.
+        let mut known = zone.clone();
 
         for _ in 0..MAX_REFERRALS {
-            let mut msg = self
-                .query_servers(&servers, qname, qtype, false, ctx)
-                .await?;
+            let step = (minimise && minimised < MAX_MINIMISE_QUERIES)
+                .then(|| name::suffix(qname, name::label_count(&known) + 1))
+                .filter(|next| next != qname);
+            let (ask, ask_type) = match &step {
+                Some(next) => (next.as_str(), RecordType::A),
+                None => (qname, qtype),
+            };
+            let mut msg = match self
+                .query_servers(&servers, ask, ask_type, false, ctx)
+                .await
+            {
+                Ok(msg) => msg,
+                Err(e) if step.is_some() => {
+                    tracing::debug!(zone = %name::fqdn(&zone), error = %e, "minimised query failed, sending the full name");
+                    minimise = false;
+                    continue;
+                }
+                Err(e) => return Err(e),
+            };
             scrub(&mut msg, &zone);
 
-            if msg.rcode() == Rcode::NXDOMAIN || answers_question(&msg, qname, qtype) {
+            if let Some(next) = step {
+                minimised += 1;
+                match referral_cut(&msg, qname, &zone) {
+                    // Some servers volunteer a deeper referral; a DS question
+                    // must not follow one into the child zone itself.
+                    Some(cut) if !(qtype == RecordType::DS && cut == qname) => {}
+                    Some(_) => {
+                        minimise = false;
+                        continue;
+                    }
+                    // The name exists inside this zone: one label deeper.
+                    None if msg.rcode() == Rcode::NOERROR => {
+                        known = next;
+                        continue;
+                    }
+                    // NXDOMAIN for a name on the way: either it's true (and
+                    // the full question proves it, with DNSSEC) or the server
+                    // mishandles empty non-terminals. Ask the full question.
+                    None => {
+                        minimise = false;
+                        continue;
+                    }
+                }
+            } else if msg.rcode() == Rcode::NXDOMAIN || answers_question(&msg, qname, qtype) {
                 return Ok(Fetched {
                     msg,
                     zone: Some(zone),
@@ -597,6 +652,7 @@ impl Resolver {
                 )));
             }
             self.remember_delegation(&cut, &addrs, ns_ttl);
+            known = cut.clone();
             zone = cut;
             servers = addrs;
         }

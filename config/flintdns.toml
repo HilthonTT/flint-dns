@@ -38,6 +38,9 @@ dnssec_validation = true
 # Answer NXDOMAIN/NODATA from validated NSEC/NSEC3 records already in the
 # cache (RFC 8198), saving upstream queries. Needs dnssec_validation.
 aggressive_nsec = true
+# QNAME minimisation (RFC 9156): the root and TLD servers see only the labels
+# they need ("com", then "example.com"), not the full name being resolved.
+qname_minimisation = true
 query_timeout_ms = 1500
 # Contact name servers over IPv6 as well (needs working IPv6).
 ipv6 = false

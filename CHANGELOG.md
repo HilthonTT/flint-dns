@@ -20,6 +20,7 @@ All notable changes to this project are documented here. The format follows
 - Aggressive use of validated NSEC/NSEC3 records (RFC 8198, `recursion.aggressive_nsec`).
 - Query coalescing: concurrent identical questions share one resolution.
 - Prometheus metrics at `/metrics` and a `/health` probe (`server.metrics_listen`).
+- QNAME minimisation (RFC 9156, `recursion.qname_minimisation`, on by default): the root and TLD servers see only the labels they need to give a referral, not the full name being resolved. Servers that answer the shortened queries with NXDOMAIN or an error are asked the full question.
 - Serve-stale (RFC 8767): when resolution fails, expired answers are served for up to `cache.serve_stale_secs` (1 day by default, 0 disables) with a 30-second TTL and the *Stale Answer* extended error.
 - Prefetching: a cached answer that is asked for in the last tenth of its lifetime is refreshed in the background (`cache.prefetch`, on by default). Library users enable it by creating the resolver with `Resolver::into_shared`.
 - Extended DNS Errors (RFC 8914) on SERVFAIL and REFUSED responses to EDNS clients: which DNSSEC check failed (for example *DNSKEY Missing*, *RRSIGs Missing*, *NSEC Missing*, *Signature Expired*), *No Reachable Authority* when no upstream server answered, and *Prohibited* when recursion isn't allowed.

@@ -65,6 +65,8 @@ pub struct RecursionSection {
     pub max_queries_per_request: u32,
     /// Answer from cached, validated NSEC records (RFC 8198).
     pub aggressive_nsec: bool,
+    /// Send each name server only the labels it needs (RFC 9156).
+    pub qname_minimisation: bool,
 }
 
 #[derive(Debug, Deserialize)]
@@ -190,6 +192,7 @@ impl Default for RecursionSection {
             ipv6: defaults.ipv6,
             max_queries_per_request: defaults.max_queries_per_request,
             aggressive_nsec: defaults.aggressive_nsec,
+            qname_minimisation: defaults.qname_minimisation,
         }
     }
 }
@@ -387,6 +390,7 @@ impl Config {
             upstream_port: 53,
             max_queries_per_request: self.recursion.max_queries_per_request,
             aggressive_nsec: self.recursion.aggressive_nsec,
+            qname_minimisation: self.recursion.qname_minimisation,
             cache: CacheConfig {
                 max_entries: self.cache.max_entries,
                 max_ttl: self.cache.max_ttl_secs,

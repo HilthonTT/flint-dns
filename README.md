@@ -16,7 +16,7 @@
 
 ## Features
 
-- **Recursive resolution** from the root servers, or via upstream forwarders, with CNAME chasing and per-request query budgets.
+- **Recursive resolution** from the root servers, or via upstream forwarders, with CNAME chasing, per-request query budgets and **QNAME minimisation** (RFC 9156). Upstream servers are picked by measured round-trip time, and a slow server's question goes to the next one in parallel.
 - **DNSSEC validation** (RFC 4033–4035, 5155): a chain of trust anchored at the built-in IANA root keys (KSK-2017 and KSK-2024). Supports RSA/SHA-1/256/512, ECDSA P-256/P-384 and Ed25519, and verifies authenticated denial of existence with both NSEC and NSEC3, including opt-out. Also checks the "no closer match" proof behind wildcard answers and CNAMEs synthesized from DNAME (RFC 6672). Bogus answers become `SERVFAIL`, with an Extended DNS Error (RFC 8914) saying which check failed. Validated answers get the `AD` flag. Clients can opt out with `CD`.
 - **Cache poisoning defenses** besides DNSSEC: random query IDs and source ports, connected sockets, reply/question matching, bailiwick scrubbing of every upstream response, downgrade-resistant proofs of insecure delegations, and glue that is never served as an answer.
 - **Authoritative zones** from standard zone files: referrals with glue, wildcards, CNAME and DNAME, empty non-terminals, negative answers with SOA, and DNSSEC records for signed zones.

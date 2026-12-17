@@ -206,10 +206,50 @@ async fn serve_proof_stripper(addr: SocketAddr, upstream: SocketAddr) {
     });
 }
 
+/// Forwards queries to `upstream`, recording each question it sees.
+async fn serve_logging_proxy(
+    addr: SocketAddr,
+    upstream: SocketAddr,
+) -> Arc<std::sync::Mutex<Vec<(String, RecordType)>>> {
+    let log = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let seen = log.clone();
+    let socket = Arc::new(UdpSocket::bind(addr).await.unwrap());
+    tokio::spawn(async move {
+        let mut buf = vec![0u8; 4096];
+        loop {
+            let Ok((len, peer)) = socket.recv_from(&mut buf).await else {
+                continue;
+            };
+            let Ok(query) = Message::from_bytes(&buf[..len]) else {
+                continue;
+            };
+            let q = &query.questions[0];
+            seen.lock().unwrap().push((q.name.clone(), q.qtype));
+            let socket = socket.clone();
+            tokio::spawn(async move {
+                if let Ok(resp) = flintdns_resolver::client::udp_exchange(
+                    upstream,
+                    &query,
+                    Duration::from_secs(1),
+                )
+                .await
+                {
+                    let _ = socket
+                        .send_to(&resp.to_bytes(MAX_MESSAGE_LEN).unwrap(), peer)
+                        .await;
+                }
+            });
+        }
+    });
+    log
+}
+
 struct World {
     resolver: Arc<Resolver>,
     recursive: SocketAddr,
     example_server: SocketAddr,
+    port: u16,
+    root_anchor: flintdns_proto::rdata::Ds,
 }
 
 async fn build_world() -> World {
@@ -360,6 +400,8 @@ async fn build_world() -> World {
         resolver,
         recursive,
         example_server,
+        port,
+        root_anchor: root_keys.ksk.ds(""),
     }
 }
 
@@ -731,4 +773,43 @@ async fn refuses_recursion_to_clients_outside_the_acl() {
         .await;
     let edes = resp.edns.unwrap().extended_errors();
     assert_eq!(edes[0].code, ExtendedError::PROHIBITED);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn minimises_the_names_sent_upstream() {
+    let w = build_world().await;
+    // A logging proxy for the root server, on an address of its own.
+    let root = SocketAddr::new("127.0.0.2".parse().unwrap(), w.port);
+    let proxy = SocketAddr::new("127.0.0.11".parse().unwrap(), w.port);
+    let seen = serve_logging_proxy(proxy, root).await;
+
+    for minimise in [true, false] {
+        seen.lock().unwrap().clear();
+        let r = Resolver::new(ResolverConfig {
+            root_hints: vec![proxy.ip()],
+            upstream_port: w.port,
+            query_timeout: Duration::from_millis(500),
+            qname_minimisation: minimise,
+            ..ResolverConfig::default()
+        })
+        .with_trust_anchors(vec![w.root_anchor.clone()]);
+        let a = r.resolve("www.example.test", RecordType::A).await.unwrap();
+        assert_eq!((a.rcode, a.security), (Rcode::NOERROR, Security::Secure));
+        let nx = r.resolve("nope.example.test", RecordType::A).await.unwrap();
+        assert_eq!((nx.rcode, nx.security), (Rcode::NXDOMAIN, Security::Secure));
+
+        let names: Vec<String> = seen
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|(n, _)| n.clone())
+            .collect();
+        let leaked = names.iter().any(|n| n.ends_with("example.test"));
+        if minimise {
+            assert!(!leaked, "the root saw {names:?}");
+            assert!(names.iter().any(|n| n == "test"), "the root saw {names:?}");
+        } else {
+            assert!(leaked, "without minimisation the root sees the full name");
+        }
+    }
 }

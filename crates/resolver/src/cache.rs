@@ -28,6 +28,12 @@ pub struct CacheConfig {
     pub max_negative_ttl: u32,
     /// Upper bound for answers that failed DNSSEC validation.
     pub max_bogus_ttl: u32,
+    /// How long past expiry an answer is kept to be served when upstream
+    /// servers can't be reached (RFC 8767). 0 disables serve-stale.
+    pub stale_ttl: u32,
+    /// Refresh popular answers in the background shortly before they
+    /// expire.
+    pub prefetch: bool,
 }
 
 impl Default for CacheConfig {
@@ -38,6 +44,8 @@ impl Default for CacheConfig {
             min_ttl: 0,
             max_negative_ttl: 3_600,
             max_bogus_ttl: 60,
+            stale_ttl: 86_400,
+            prefetch: true,
         }
     }
 }
@@ -53,10 +61,25 @@ pub struct CachedAnswer {
     pub ede: Option<ExtendedError>,
 }
 
+/// TTL of a stale answer as served (RFC 8767 section 4 suggests 30 s).
+pub const STALE_ANSWER_TTL: u32 = 30;
+/// Answers live this long at least to be worth prefetching.
+const MIN_PREFETCH_TTL: u32 = 10;
+
 struct Entry {
     answer: CachedAnswer,
     stored: Instant,
     ttl: u32,
+    /// A background refresh was already started for this entry.
+    prefetching: bool,
+}
+
+/// A fresh cache hit.
+pub struct Hit {
+    pub answer: CachedAnswer,
+    /// The answer is close to expiry, and this caller is the one to refresh
+    /// it (only one caller per entry is told so).
+    pub prefetch: bool,
 }
 
 type Shard = Lru<(String, RecordType), Entry>;
@@ -104,18 +127,40 @@ impl Cache {
         }
     }
 
-    /// Looks up an answer; record TTLs are decremented by the time spent in
-    /// the cache.
+    /// Looks up an unexpired answer; record TTLs are decremented by the
+    /// time spent in the cache.
     pub fn get(&self, name: &str, qtype: RecordType) -> Option<CachedAnswer> {
+        self.lookup(name, qtype, false).map(|hit| hit.answer)
+    }
+
+    /// Like [`Cache::get`], but also says when the answer should be
+    /// refreshed in the background: in the last tenth of its lifetime, once.
+    pub fn get_for_prefetch(&self, name: &str, qtype: RecordType) -> Option<Hit> {
+        self.lookup(name, qtype, self.config.prefetch)
+    }
+
+    fn lookup(&self, name: &str, qtype: RecordType, claim_prefetch: bool) -> Option<Hit> {
         let mut shard = self.shard(name, qtype);
         let key = (name.to_string(), qtype);
         let entry = shard.get_mut(&key)?;
         let elapsed = entry.stored.elapsed().as_secs() as u32;
         if elapsed >= entry.ttl {
-            shard.remove(&key);
+            // Expired answers stay for serve-stale, within limits.
+            let keep = entry.answer.security != Security::Bogus
+                && elapsed - entry.ttl < self.config.stale_ttl;
+            if !keep {
+                shard.remove(&key);
+            }
             return None;
         }
         let remaining = entry.ttl - elapsed;
+        let prefetch = claim_prefetch
+            && !entry.prefetching
+            && entry.ttl >= MIN_PREFETCH_TTL
+            && remaining * 10 <= entry.ttl;
+        if prefetch {
+            entry.prefetching = true;
+        }
         let mut answer = entry.answer.clone();
         for rec in answer
             .answers
@@ -124,12 +169,47 @@ impl Cache {
         {
             rec.ttl = rec.ttl.saturating_sub(elapsed).min(remaining);
         }
+        Some(Hit { answer, prefetch })
+    }
+
+    /// An expired answer still inside the serve-stale window, for when
+    /// fresh data can't be had (RFC 8767). Its records get a short TTL.
+    pub fn get_stale(&self, name: &str, qtype: RecordType) -> Option<CachedAnswer> {
+        let mut shard = self.shard(name, qtype);
+        let entry = shard.get_mut(&(name.to_string(), qtype))?;
+        let elapsed = entry.stored.elapsed().as_secs() as u32;
+        let stale = elapsed >= entry.ttl
+            && elapsed - entry.ttl < self.config.stale_ttl
+            && entry.answer.security != Security::Bogus;
+        if !stale {
+            return None;
+        }
+        let mut answer = entry.answer.clone();
+        for rec in answer
+            .answers
+            .iter_mut()
+            .chain(answer.authorities.iter_mut())
+        {
+            rec.ttl = STALE_ANSWER_TTL;
+        }
+        answer.ede = Some(ExtendedError::new(ExtendedError::STALE_ANSWER, ""));
         Some(answer)
     }
 
     /// Stores an answer. The cache lifetime is derived from the records
     /// (or the SOA for negative answers) and clamped by the configuration.
     pub fn insert(&self, name: &str, qtype: RecordType, answer: CachedAnswer) {
+        self.insert_at(name, qtype, answer, Instant::now());
+    }
+
+    /// Stores an answer as if it had arrived at `stored` (for tests).
+    pub(crate) fn insert_at(
+        &self,
+        name: &str,
+        qtype: RecordType,
+        answer: CachedAnswer,
+        stored: Instant,
+    ) {
         let Some(ttl) = self.ttl_for(&answer) else {
             return;
         };
@@ -140,8 +220,9 @@ impl Cache {
             (name.to_string(), qtype),
             Entry {
                 answer,
-                stored: Instant::now(),
+                stored,
                 ttl,
+                prefetching: false,
             },
         );
     }
@@ -263,6 +344,92 @@ mod tests {
         assert!(
             cache.get("n24.test", RecordType::A).is_some(),
             "newest entry kept"
+        );
+    }
+
+    fn ago(secs: u64) -> Instant {
+        Instant::now() - std::time::Duration::from_secs(secs)
+    }
+
+    #[test]
+    fn serves_stale_answers_within_the_window() {
+        let cache = Cache::new(CacheConfig {
+            stale_ttl: 600,
+            ..CacheConfig::default()
+        });
+        cache.insert_at("a.test", RecordType::A, positive(300), ago(400));
+        assert!(cache.get("a.test", RecordType::A).is_none(), "expired");
+        let stale = cache.get_stale("a.test", RecordType::A).unwrap();
+        assert_eq!(stale.answers[0].ttl, STALE_ANSWER_TTL);
+        assert_eq!(stale.ede.unwrap().code, ExtendedError::STALE_ANSWER);
+
+        // Fresh answers aren't stale; too old ones are gone.
+        cache.insert("b.test", RecordType::A, positive(300));
+        assert!(cache.get_stale("b.test", RecordType::A).is_none());
+        cache.insert_at("c.test", RecordType::A, positive(300), ago(1000));
+        assert!(cache.get_stale("c.test", RecordType::A).is_none());
+        assert!(cache.get("c.test", RecordType::A).is_none());
+        assert!(cache.get_stale("c.test", RecordType::A).is_none());
+
+        // Bogus answers are never served stale.
+        let bogus = CachedAnswer {
+            security: Security::Bogus,
+            ..positive(30)
+        };
+        cache.insert_at("d.test", RecordType::A, bogus, ago(100));
+        assert!(cache.get_stale("d.test", RecordType::A).is_none());
+
+        let off = Cache::new(CacheConfig {
+            stale_ttl: 0,
+            ..CacheConfig::default()
+        });
+        off.insert_at("a.test", RecordType::A, positive(300), ago(301));
+        assert!(off.get_stale("a.test", RecordType::A).is_none());
+    }
+
+    #[test]
+    fn prefetch_is_claimed_once_near_expiry() {
+        let cache = Cache::new(CacheConfig::default());
+        cache.insert_at("a.test", RecordType::A, positive(100), ago(50));
+        assert!(
+            !cache
+                .get_for_prefetch("a.test", RecordType::A)
+                .unwrap()
+                .prefetch
+        );
+        cache.insert_at("a.test", RecordType::A, positive(100), ago(95));
+        assert!(cache.get("a.test", RecordType::A).is_some());
+        assert!(
+            cache
+                .get_for_prefetch("a.test", RecordType::A)
+                .unwrap()
+                .prefetch
+        );
+        assert!(
+            !cache
+                .get_for_prefetch("a.test", RecordType::A)
+                .unwrap()
+                .prefetch,
+            "only the first caller refreshes"
+        );
+        // Very short TTLs aren't worth it.
+        cache.insert_at("b.test", RecordType::A, positive(5), ago(4));
+        assert!(
+            !cache
+                .get_for_prefetch("b.test", RecordType::A)
+                .unwrap()
+                .prefetch
+        );
+
+        let off = Cache::new(CacheConfig {
+            prefetch: false,
+            ..CacheConfig::default()
+        });
+        off.insert_at("a.test", RecordType::A, positive(100), ago(95));
+        assert!(
+            !off.get_for_prefetch("a.test", RecordType::A)
+                .unwrap()
+                .prefetch
         );
     }
 

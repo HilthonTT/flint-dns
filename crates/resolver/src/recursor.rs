@@ -4,7 +4,7 @@ use std::collections::HashMap;
 use std::future::Future;
 use std::net::{IpAddr, SocketAddr};
 use std::pin::Pin;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock, Weak};
 use std::time::{Duration, Instant};
 
 use flintdns_proto::dnssec::{Security, anchors};
@@ -111,6 +111,8 @@ impl Default for ResolverConfig {
 #[derive(Default)]
 pub(crate) struct Ctx {
     queries: u32,
+    /// A background refresh: this question skips the cache once.
+    refresh: Option<(String, RecordType)>,
     /// The first DNSSEC failure seen, reported as an Extended DNS Error.
     bogus_reason: Option<ExtendedError>,
 }
@@ -172,6 +174,8 @@ pub struct Resolver {
     servers: ServerStats,
     pub(crate) trust: Mutex<Lru<String, (ZoneTrust, Instant)>>,
     pub(crate) anchors: Vec<Ds>,
+    /// Set by `into_shared`, so cache hits can start background refreshes.
+    this: OnceLock<Weak<Resolver>>,
 }
 
 impl Resolver {
@@ -186,7 +190,19 @@ impl Resolver {
             servers: ServerStats::default(),
             trust: Mutex::new(Lru::new(crate::validator::MAX_TRUST_ENTRIES)),
             anchors: anchors::root_anchors(),
+            this: OnceLock::new(),
         }
+    }
+
+    /// Wraps the resolver in an `Arc`, which also lets it prefetch: refresh
+    /// popular answers in the background before they expire
+    /// (`CacheConfig::prefetch`). A resolver wrapped with plain `Arc::new`
+    /// never prefetches.
+    pub fn into_shared(self) -> Arc<Resolver> {
+        Arc::new_cyclic(|this| {
+            let _ = self.this.set(this.clone());
+            self
+        })
     }
 
     /// Replaces the built-in root trust anchors.
@@ -221,16 +237,63 @@ impl Resolver {
     ///
     /// Concurrent calls for the same question share one resolution, so a
     /// burst of identical queries (a popular name expiring, or a flood)
-    /// costs one set of upstream queries.
+    /// costs one set of upstream queries. When resolution fails, an expired
+    /// answer still in the cache is served instead (RFC 8767), marked with
+    /// the *Stale Answer* extended error.
     pub async fn resolve(&self, qname: &str, qtype: RecordType) -> Result<Answer> {
         let qname = name::normalize(qname)?;
-        if let Some(hit) = self.cache.get(&qname, qtype)
-            && (!self.config.dnssec_validation || hit.security != Security::Indeterminate)
+        if let Some(hit) = self.cache.get_for_prefetch(&qname, qtype)
+            && (!self.config.dnssec_validation || hit.answer.security != Security::Indeterminate)
         {
             Counters::bump(&self.counters.cache_hits);
-            return Ok(hit);
+            if hit.prefetch {
+                self.prefetch(qname, qtype);
+            }
+            return Ok(hit.answer);
         }
         Counters::bump(&self.counters.cache_misses);
+        match self.coalesced(qname.clone(), qtype, false).await {
+            Err(e) => match self.cache.get_stale(&qname, qtype) {
+                Some(stale) => {
+                    tracing::debug!(qname = %name::fqdn(&qname), %qtype, error = %e, "serving stale answer");
+                    Counters::bump(&self.counters.stale_served);
+                    Ok(stale)
+                }
+                None => Err(e),
+            },
+            ok => ok,
+        }
+    }
+
+    /// Refreshes a cached answer in the background.
+    fn prefetch(&self, qname: String, qtype: RecordType) {
+        let Some(this) = self.this.get().and_then(Weak::upgrade) else {
+            return;
+        };
+        let Ok(runtime) = tokio::runtime::Handle::try_current() else {
+            return;
+        };
+        let key = (qname, qtype);
+        if self
+            .inflight
+            .lock()
+            .expect("inflight lock")
+            .contains_key(&key)
+        {
+            return; // already being resolved
+        }
+        Counters::bump(&self.counters.prefetches);
+        runtime.spawn(async move {
+            let (qname, qtype) = key;
+            if let Err(e) = this.coalesced(qname.clone(), qtype, true).await {
+                tracing::debug!(qname = %name::fqdn(&qname), %qtype, error = %e, "prefetch failed");
+            }
+        });
+    }
+
+    /// Resolves through the shared in-flight map. `refresh` bypasses the
+    /// cache for the question itself.
+    async fn coalesced(&self, qname: String, qtype: RecordType, refresh: bool) -> Result<Answer> {
         let key = (qname.clone(), qtype);
         let cell = {
             let mut inflight = self.inflight.lock().expect("inflight lock");
@@ -250,7 +313,10 @@ impl Resolver {
         };
         let result = cell
             .get_or_init(|| async {
-                let mut ctx = Ctx::default();
+                let mut ctx = Ctx {
+                    refresh: refresh.then(|| (qname.clone(), qtype)),
+                    ..Ctx::default()
+                };
                 self.resolve_inner(qname, qtype, true, 0, &mut ctx)
                     .await
                     .map_err(|e| e.to_string())
@@ -273,12 +339,18 @@ impl Resolver {
                 return Err(Error::Resolve("resolution nested too deeply".into()));
             }
             let validate = validate && self.config.dnssec_validation;
-            if let Some(hit) = self.cache.get(&qname, qtype)
+            let refresh = ctx
+                .refresh
+                .take_if(|(n, t)| *n == qname && *t == qtype)
+                .is_some();
+            if !refresh
+                && let Some(hit) = self.cache.get(&qname, qtype)
                 && (!validate || hit.security != Security::Indeterminate)
             {
                 return Ok(hit);
             }
             if validate
+                && !refresh
                 && self.config.aggressive_nsec
                 && let Some(synth) = self.nsec_cache.lookup(&qname, qtype)
             {
@@ -993,6 +1065,110 @@ mod tests {
             assert!(start.elapsed() < Duration::from_millis(200));
         }
         assert_eq!(resolver.stats().upstream_hedged, 0);
+    }
+
+    /// A forwarder that answers with TTL 300 until `down` is set, then
+    /// stops answering. Counts the queries it gets.
+    async fn flaky_forwarder(
+        down: Arc<std::sync::atomic::AtomicBool>,
+        count: Arc<std::sync::atomic::AtomicUsize>,
+    ) -> SocketAddr {
+        let socket = tokio::net::UdpSocket::bind("127.0.0.1:0").await.unwrap();
+        let addr = socket.local_addr().unwrap();
+        tokio::spawn(async move {
+            let mut buf = vec![0u8; 2048];
+            while let Ok((len, peer)) = socket.recv_from(&mut buf).await {
+                let Ok(query) = Message::from_bytes(&buf[..len]) else {
+                    continue;
+                };
+                count.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                if down.load(std::sync::atomic::Ordering::SeqCst) {
+                    continue;
+                }
+                let mut resp = Message::response_to(&query);
+                let q = &query.questions[0];
+                resp.answers.push(Record::new(
+                    q.name.clone(),
+                    300,
+                    RData::A(Ipv4Addr::LOCALHOST),
+                ));
+                let _ = socket.send_to(&resp.to_bytes(4096).unwrap(), peer).await;
+            }
+        });
+        addr
+    }
+
+    fn cached(ttl: u32) -> Answer {
+        Answer {
+            rcode: Rcode::NOERROR,
+            answers: vec![Record::new(
+                "x.test",
+                ttl,
+                RData::A(Ipv4Addr::new(192, 0, 2, 1)),
+            )],
+            authorities: vec![],
+            security: Security::Indeterminate,
+            ede: None,
+        }
+    }
+
+    #[tokio::test]
+    async fn serves_stale_answers_when_upstream_fails() {
+        let down = Arc::new(std::sync::atomic::AtomicBool::new(true));
+        let count = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let resolver = Resolver::new(ResolverConfig {
+            forwarders: vec![flaky_forwarder(down, count).await],
+            dnssec_validation: false,
+            query_timeout: Duration::from_millis(100),
+            ..ResolverConfig::default()
+        });
+        // Expired five minutes ago.
+        let ago = Instant::now() - Duration::from_secs(600);
+        resolver
+            .cache
+            .insert_at("x.test", RecordType::A, cached(300), ago);
+        let stale = resolver.resolve("x.test", RecordType::A).await.unwrap();
+        assert_eq!(stale.answers[0].ttl, crate::cache::STALE_ANSWER_TTL);
+        assert_eq!(stale.ede.unwrap().code, ExtendedError::STALE_ANSWER);
+        assert_eq!(resolver.stats().stale_served, 1);
+        // Nothing to fall back on: the failure stands.
+        assert!(resolver.resolve("y.test", RecordType::A).await.is_err());
+    }
+
+    #[tokio::test]
+    async fn prefetches_answers_close_to_expiry() {
+        let down = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let count = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let resolver = Resolver::new(ResolverConfig {
+            forwarders: vec![flaky_forwarder(down, count.clone()).await],
+            dnssec_validation: false,
+            ..ResolverConfig::default()
+        })
+        .into_shared();
+        // 95 of 100 seconds gone.
+        let ago = Instant::now() - Duration::from_secs(95);
+        resolver
+            .cache
+            .insert_at("x.test", RecordType::A, cached(100), ago);
+        let hit = resolver.resolve("x.test", RecordType::A).await.unwrap();
+        assert!(
+            hit.answers[0].ttl <= 5,
+            "the cached answer is served at once"
+        );
+        for _ in 0..50 {
+            if resolver.cache.get("x.test", RecordType::A).unwrap().answers[0].ttl > 100 {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        let refreshed = resolver.cache.get("x.test", RecordType::A).unwrap();
+        assert!(
+            refreshed.answers[0].ttl > 100,
+            "refreshed in the background"
+        );
+        assert_eq!(count.load(std::sync::atomic::Ordering::SeqCst), 1);
+        assert_eq!(resolver.stats().prefetches, 1);
+        assert_eq!(resolver.stats().cache_hits, 1);
     }
 
     #[tokio::test]

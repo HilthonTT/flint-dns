@@ -13,6 +13,6 @@ mod servers;
 mod stats;
 mod validator;
 
-pub use cache::{Cache, CacheConfig, CachedAnswer};
+pub use cache::{Cache, CacheConfig, CachedAnswer, Hit};
 pub use recursor::{Answer, ROOT_HINTS, Resolver, ResolverConfig};
 pub use stats::Stats;

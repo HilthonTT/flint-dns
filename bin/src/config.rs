@@ -74,6 +74,10 @@ pub struct CacheSection {
     pub max_ttl_secs: u32,
     pub min_ttl_secs: u32,
     pub max_negative_ttl_secs: u32,
+    /// Serve expired answers for this long when upstream fails (RFC 8767).
+    pub serve_stale_secs: u32,
+    /// Refresh popular answers before they expire.
+    pub prefetch: bool,
 }
 
 /// Response rate limiting and per-client query quotas.
@@ -198,6 +202,8 @@ impl Default for CacheSection {
             max_ttl_secs: defaults.max_ttl,
             min_ttl_secs: defaults.min_ttl,
             max_negative_ttl_secs: defaults.max_negative_ttl,
+            serve_stale_secs: defaults.stale_ttl,
+            prefetch: defaults.prefetch,
         }
     }
 }
@@ -386,6 +392,8 @@ impl Config {
                 max_ttl: self.cache.max_ttl_secs,
                 min_ttl: self.cache.min_ttl_secs,
                 max_negative_ttl: self.cache.max_negative_ttl_secs,
+                stale_ttl: self.cache.serve_stale_secs,
+                prefetch: self.cache.prefetch,
                 ..CacheConfig::default()
             },
         })

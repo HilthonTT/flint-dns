@@ -11,6 +11,8 @@ pub(crate) struct Counters {
     pub(crate) upstream_queries: AtomicU64,
     pub(crate) upstream_failures: AtomicU64,
     pub(crate) upstream_hedged: AtomicU64,
+    pub(crate) stale_served: AtomicU64,
+    pub(crate) prefetches: AtomicU64,
 }
 
 impl Counters {
@@ -28,6 +30,8 @@ impl Counters {
             upstream_queries: get(&self.upstream_queries),
             upstream_failures: get(&self.upstream_failures),
             upstream_hedged: get(&self.upstream_hedged),
+            stale_served: get(&self.stale_served),
+            prefetches: get(&self.prefetches),
             cache_entries: 0,
         }
     }
@@ -50,6 +54,10 @@ pub struct Stats {
     pub upstream_failures: u64,
     /// Upstream queries sent in parallel because an earlier server was slow.
     pub upstream_hedged: u64,
+    /// Expired answers served because resolution failed (RFC 8767).
+    pub stale_served: u64,
+    /// Background refreshes of answers close to expiry.
+    pub prefetches: u64,
     /// Answers currently cached.
     pub cache_entries: u64,
 }

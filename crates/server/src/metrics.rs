@@ -314,6 +314,18 @@ pub fn render(handler: &Handler) -> String {
             "Upstream queries sent in parallel because the server asked first was slow.",
             s.upstream_hedged,
         );
+        t.one(
+            "stale_answers_total",
+            "counter",
+            "Expired answers served because upstream servers failed (RFC 8767).",
+            s.stale_served,
+        );
+        t.one(
+            "prefetches_total",
+            "counter",
+            "Cached answers refreshed in the background before expiring.",
+            s.prefetches,
+        );
     }
     t.0
 }

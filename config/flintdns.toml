@@ -48,6 +48,12 @@ max_entries = 100000
 max_ttl_secs = 86400
 min_ttl_secs = 0
 max_negative_ttl_secs = 3600
+# When upstream servers can't be reached, answer from expired cache entries
+# for up to this long (RFC 8767), with a 30 s TTL. 0 disables.
+serve_stale_secs = 86400
+# Refresh answers that are still being asked for in the last tenth of their
+# lifetime, so popular names never expire from the cache.
+prefetch = true
 
 [rate_limit]
 # Response rate limiting (RRL) for UDP: identical responses per second to

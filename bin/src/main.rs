@@ -147,7 +147,7 @@ fn run_server(config_path: Option<&Path>, check: bool) -> Result<(), String> {
         let resolver = config
             .recursion
             .enabled
-            .then(|| Arc::new(Resolver::new(resolver_config)));
+            .then(|| Resolver::new(resolver_config).into_shared());
         let handler = Arc::new(
             Handler::new(zones, resolver, acl, config.server.max_udp_payload)
                 .with_rate_limiter(RateLimiter::new(config.rate_limit_config())),

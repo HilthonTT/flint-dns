@@ -7,6 +7,7 @@
 mod aggressive;
 pub mod cache;
 pub mod client;
+mod encrypted;
 mod lru;
 mod recursor;
 mod servers;
@@ -14,5 +15,6 @@ mod stats;
 mod validator;
 
 pub use cache::{Cache, CacheConfig, CachedAnswer, Hit};
+pub use encrypted::{Protocol, Upstream};
 pub use recursor::{Answer, ROOT_HINTS, Resolver, ResolverConfig};
 pub use stats::Stats;

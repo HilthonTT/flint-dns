@@ -33,7 +33,13 @@ allow = ["127.0.0.0/8", "::1/128", "10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/1
 # Forward to upstream resolvers instead of resolving from the root servers.
 # DNSSEC validation still happens locally.
 # forwarders = ["1.1.1.1", "9.9.9.9:53"]
+# Encrypted forwarders: DNS-over-TLS (port 853) or DNS-over-HTTPS (port 443,
+# path /dns-query), by IP address, with the certificate's name after #:
+# forwarders = ["tls://1.1.1.1#cloudflare-dns.com", "https://9.9.9.9/dns-query#dns.quad9.net"]
 forwarders = []
+# Extra CA certificates (PEM) to trust for encrypted forwarders, on top of the
+# system's. Useful for a resolver with a private certificate.
+# forwarder_ca_file = "/etc/flintdns/forwarder-ca.pem"
 dnssec_validation = true
 # Answer NXDOMAIN/NODATA from validated NSEC/NSEC3 records already in the
 # cache (RFC 8198), saving upstream queries. Needs dnssec_validation.

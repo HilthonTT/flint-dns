@@ -18,6 +18,7 @@ use tokio::task::JoinSet;
 use crate::aggressive::NsecCache;
 use crate::cache::{Cache, CacheConfig, CachedAnswer};
 use crate::client::{self, QueryOptions};
+use crate::encrypted::{EncryptedClient, Protocol, Upstream};
 use crate::lru::Lru;
 use crate::servers::ServerStats;
 use crate::stats::{Counters, Stats};
@@ -72,8 +73,12 @@ pub const ROOT_HINTS: &[&str] = &[
 #[derive(Clone, Debug)]
 pub struct ResolverConfig {
     /// When non-empty, queries are sent (with RD set) to these servers
-    /// instead of being resolved iteratively from the root.
-    pub forwarders: Vec<SocketAddr>,
+    /// instead of being resolved iteratively from the root, over plain DNS,
+    /// DNS-over-TLS or DNS-over-HTTPS.
+    pub forwarders: Vec<Upstream>,
+    /// Certificates trusted for encrypted forwarders besides the system's
+    /// root certificates (for example a private CA).
+    pub forwarder_roots: Vec<rustls_pki_types::CertificateDer<'static>>,
     pub root_hints: Vec<IpAddr>,
     pub dnssec_validation: bool,
     pub query_timeout: Duration,
@@ -97,6 +102,7 @@ impl Default for ResolverConfig {
     fn default() -> Self {
         ResolverConfig {
             forwarders: Vec::new(),
+            forwarder_roots: Vec::new(),
             root_hints: ROOT_HINTS
                 .iter()
                 .map(|s| s.parse().expect("valid IP"))
@@ -180,12 +186,19 @@ pub struct Resolver {
     servers: ServerStats,
     pub(crate) trust: Mutex<Lru<String, (ZoneTrust, Instant)>>,
     pub(crate) anchors: Vec<Ds>,
+    /// TLS state and open connections for DoT/DoH forwarders.
+    encrypted: Option<Arc<EncryptedClient>>,
     /// Set by `into_shared`, so cache hits can start background refreshes.
     this: OnceLock<Weak<Resolver>>,
 }
 
 impl Resolver {
     pub fn new(config: ResolverConfig) -> Resolver {
+        let encrypted = config
+            .forwarders
+            .iter()
+            .any(|f| f.protocol != Protocol::Plain)
+            .then(|| Arc::new(EncryptedClient::new(&config.forwarder_roots)));
         Resolver {
             cache: Cache::new(config.cache.clone()),
             nsec_cache: NsecCache::new(config.cache.max_entries),
@@ -197,6 +210,7 @@ impl Resolver {
             trust: Mutex::new(Lru::new(crate::validator::MAX_TRUST_ENTRIES)),
             anchors: anchors::root_anchors(),
             this: OnceLock::new(),
+            encrypted,
         }
     }
 
@@ -389,7 +403,7 @@ impl Resolver {
         ctx: &mut Ctx,
     ) -> Result<Fetched> {
         if !self.config.forwarders.is_empty() {
-            let servers = self.config.forwarders.clone();
+            let servers: Vec<SocketAddr> = self.config.forwarders.iter().map(|f| f.addr).collect();
             let msg = self
                 .query_servers(&servers, qname, qtype, true, ctx)
                 .await?;
@@ -507,9 +521,26 @@ impl Resolver {
         Counters::bump(&self.counters.upstream_queries);
         let qname = qname.to_string();
         started.push((server, Instant::now()));
+        let encrypted = opts
+            .recursion_desired
+            .then(|| {
+                self.config
+                    .forwarders
+                    .iter()
+                    .find(|f| f.addr == server && f.protocol != Protocol::Plain)
+            })
+            .flatten()
+            .cloned()
+            .zip(self.encrypted.clone());
         set.spawn(async move {
             let start = Instant::now();
-            let result = client::query(server, &qname, qtype, opts).await;
+            let result = match encrypted {
+                Some((upstream, client)) => {
+                    let msg = client::build_query(&qname, qtype, &opts, true);
+                    client.query(&upstream, &msg, opts.timeout).await
+                }
+                None => client::query(server, &qname, qtype, opts).await,
+            };
             (server, start.elapsed(), result)
         });
         Ok(())
@@ -1005,7 +1036,7 @@ mod tests {
         let count = Arc::new(std::sync::atomic::AtomicUsize::new(0));
         let forwarder = slow_forwarder(count.clone()).await;
         let resolver = Arc::new(Resolver::new(ResolverConfig {
-            forwarders: vec![forwarder],
+            forwarders: vec![forwarder.into()],
             dnssec_validation: false,
             ..ResolverConfig::default()
         }));
@@ -1065,7 +1096,10 @@ mod tests {
         // Bound but never read: queries to it time out.
         let dead = tokio::net::UdpSocket::bind("127.0.0.1:0").await.unwrap();
         let resolver = Resolver::new(ResolverConfig {
-            forwarders: vec![dead.local_addr().unwrap(), fast_forwarder().await],
+            forwarders: vec![
+                dead.local_addr().unwrap().into(),
+                fast_forwarder().await.into(),
+            ],
             dnssec_validation: false,
             ..ResolverConfig::default()
         });
@@ -1106,7 +1140,7 @@ mod tests {
             }
         });
         let resolver = Resolver::new(ResolverConfig {
-            forwarders: vec![refusing, fast_forwarder().await],
+            forwarders: vec![refusing.into(), fast_forwarder().await.into()],
             dnssec_validation: false,
             ..ResolverConfig::default()
         });
@@ -1173,7 +1207,7 @@ mod tests {
         let down = Arc::new(std::sync::atomic::AtomicBool::new(true));
         let count = Arc::new(std::sync::atomic::AtomicUsize::new(0));
         let resolver = Resolver::new(ResolverConfig {
-            forwarders: vec![flaky_forwarder(down, count).await],
+            forwarders: vec![flaky_forwarder(down, count).await.into()],
             dnssec_validation: false,
             query_timeout: Duration::from_millis(100),
             ..ResolverConfig::default()
@@ -1196,7 +1230,7 @@ mod tests {
         let down = Arc::new(std::sync::atomic::AtomicBool::new(false));
         let count = Arc::new(std::sync::atomic::AtomicUsize::new(0));
         let resolver = Resolver::new(ResolverConfig {
-            forwarders: vec![flaky_forwarder(down, count.clone()).await],
+            forwarders: vec![flaky_forwarder(down, count.clone()).await.into()],
             dnssec_validation: false,
             ..ResolverConfig::default()
         })
@@ -1232,7 +1266,7 @@ mod tests {
         let count = Arc::new(std::sync::atomic::AtomicUsize::new(0));
         let forwarder = slow_forwarder(count.clone()).await;
         let resolver = Arc::new(Resolver::new(ResolverConfig {
-            forwarders: vec![forwarder],
+            forwarders: vec![forwarder.into()],
             dnssec_validation: false,
             ..ResolverConfig::default()
         }));

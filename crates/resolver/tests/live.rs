@@ -3,7 +3,7 @@
 
 use flintdns_proto::dnssec::Security;
 use flintdns_proto::{Rcode, RecordType};
-use flintdns_resolver::{Resolver, ResolverConfig};
+use flintdns_resolver::{Resolver, ResolverConfig, Upstream};
 
 async fn check(r: &Resolver, name: &str, qtype: RecordType) -> (Rcode, Security, usize) {
     let a = r
@@ -63,9 +63,31 @@ async fn iterative_resolution_with_dnssec() {
 
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "needs internet access"]
+async fn forwarding_over_tls_and_https() {
+    for forwarder in [
+        "tls://1.1.1.1#cloudflare-dns.com",
+        "https://9.9.9.9/dns-query#dns.quad9.net",
+    ] {
+        let r = Resolver::new(ResolverConfig {
+            forwarders: vec![Upstream::parse(forwarder).unwrap()],
+            ..ResolverConfig::default()
+        });
+        assert_eq!(
+            check(&r, "example.com", RecordType::A).await.1,
+            Security::Secure,
+            "{forwarder}"
+        );
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs internet access"]
 async fn forwarding_with_dnssec() {
     let r = Resolver::new(ResolverConfig {
-        forwarders: vec!["1.1.1.1:53".parse().unwrap(), "8.8.8.8:53".parse().unwrap()],
+        forwarders: vec![
+            "1.1.1.1:53".parse::<std::net::SocketAddr>().unwrap().into(),
+            "8.8.8.8:53".parse::<std::net::SocketAddr>().unwrap().into(),
+        ],
         ..ResolverConfig::default()
     });
     assert_eq!(

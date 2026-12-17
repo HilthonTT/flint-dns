@@ -60,7 +60,12 @@ pub async fn query(
     Ok(resp)
 }
 
-fn build_query(qname: &str, qtype: RecordType, opts: &QueryOptions, edns: bool) -> Message {
+pub(crate) fn build_query(
+    qname: &str,
+    qtype: RecordType,
+    opts: &QueryOptions,
+    edns: bool,
+) -> Message {
     let edns = edns.then(|| Edns::new(EDNS_PAYLOAD, opts.dnssec_ok));
     let mut msg = Message::query(rand::random(), qname, qtype, edns);
     msg.header.recursion_desired = opts.recursion_desired;

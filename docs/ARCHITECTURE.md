@@ -18,6 +18,7 @@ Everything about bytes and records, with no I/O:
 
 ## `flintdns-resolver`
 
+- `encrypted`: DoT and DoH exchanges with forwarders, with kept-open TLS connections and one HTTP/2 connection per DoH forwarder.
 - `client`: one upstream exchange. Random ID and source port, a connected UDP socket, reply/question matching, TCP on truncation.
 - `servers`: a smoothed round-trip time per upstream server. `query_servers` asks the fastest first, holds back servers that keep failing, and asks the next server in parallel when one is slow ("hedging").
 - `recursor`: `Resolver::resolve` checks the cache, then either asks forwarders or walks down from the closest known delegation. Every response is **scrubbed** to the bailiwick of the zone whose servers sent it before anything is used. Referrals must point strictly downward towards the query name. With QNAME minimisation, each zone's servers are asked about one more label (type A) until they refer the resolver further down. CNAME chains that leave a zone are re-resolved from scratch.

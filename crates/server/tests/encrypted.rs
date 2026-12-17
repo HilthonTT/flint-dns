@@ -275,3 +275,76 @@ async fn dns_over_quic() {
         "{reason}"
     );
 }
+
+#[tokio::test]
+async fn forwards_over_tls_and_https() {
+    use flintdns_resolver::{Protocol, Resolver, ResolverConfig, Upstream};
+
+    let dir = tempfile::tempdir().unwrap();
+    let tls = write_cert(dir.path());
+    let (dot, doh, _, _) = start(dir.path()).await;
+    let name = Some("localhost".to_string());
+    let upstreams = [
+        Upstream {
+            addr: dot,
+            protocol: Protocol::Tls {
+                server_name: name.clone(),
+            },
+        },
+        Upstream {
+            addr: doh,
+            protocol: Protocol::Https {
+                server_name: name.clone(),
+                path: "/dns-query".into(),
+            },
+        },
+    ];
+    for upstream in upstreams {
+        let resolver = Arc::new(Resolver::new(ResolverConfig {
+            forwarders: vec![upstream.clone()],
+            forwarder_roots: vec![tls.der.clone()],
+            dnssec_validation: false,
+            ..ResolverConfig::default()
+        }));
+        // Several lookups, so kept connections get reused.
+        for (i, qname) in ["www.enc.test", "ns.enc.test", "www.enc.test"]
+            .iter()
+            .enumerate()
+        {
+            resolver.clear_cache();
+            let answer = resolver
+                .resolve(qname, RecordType::A)
+                .await
+                .unwrap_or_else(|e| panic!("{upstream} lookup {i}: {e}"));
+            assert_eq!(answer.answers.len(), 1, "{upstream}");
+        }
+        // Concurrent lookups share the connection (HTTP/2) or open more (TLS).
+        let tasks: Vec<_> = (0..10)
+            .map(|i| {
+                let r = resolver.clone();
+                tokio::spawn(
+                    async move { r.resolve(&format!("n{i}.enc.test"), RecordType::A).await },
+                )
+            })
+            .collect();
+        for task in tasks {
+            let answer = task.await.unwrap().unwrap();
+            assert_eq!(answer.rcode, flintdns_proto::Rcode::NXDOMAIN);
+        }
+    }
+
+    // A certificate for another name is rejected.
+    let wrong = Resolver::new(ResolverConfig {
+        forwarders: vec![Upstream {
+            addr: dot,
+            protocol: Protocol::Tls {
+                server_name: Some("example.org".into()),
+            },
+        }],
+        forwarder_roots: vec![tls.der.clone()],
+        dnssec_validation: false,
+        query_timeout: Duration::from_millis(500),
+        ..ResolverConfig::default()
+    });
+    assert!(wrong.resolve("www.enc.test", RecordType::A).await.is_err());
+}

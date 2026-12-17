@@ -5,8 +5,10 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use flintdns_proto::dnssec::sign::Denial;
-use flintdns_resolver::{CacheConfig, ROOT_HINTS, ResolverConfig};
+use flintdns_resolver::{CacheConfig, ROOT_HINTS, ResolverConfig, Upstream};
 use flintdns_server::{Acl, RateLimitConfig, ServerConfig, SigningConfig, ZoneConfig, ZoneSource};
+use rustls_pki_types::CertificateDer;
+use rustls_pki_types::pem::PemObject;
 use serde::Deserialize;
 
 #[derive(Debug, Deserialize)]
@@ -57,8 +59,11 @@ pub struct RecursionSection {
     pub enabled: bool,
     /// Clients allowed to use recursion (CIDR notation).
     pub allow: Vec<String>,
-    /// Forward to these resolvers instead of resolving from the root.
+    /// Forward to these resolvers instead of resolving from the root:
+    /// `ip[:port]`, `tls://ip[:port][#name]` or `https://ip[:port][/path][#name]`.
     pub forwarders: Vec<String>,
+    /// Extra CA certificates (PEM) trusted for DoT/DoH forwarders.
+    pub forwarder_ca_file: Option<PathBuf>,
     pub dnssec_validation: bool,
     pub query_timeout_ms: u64,
     pub ipv6: bool,
@@ -187,6 +192,7 @@ impl Default for RecursionSection {
             enabled: true,
             allow: ["127.0.0.0/8", "::1/128"].map(String::from).to_vec(),
             forwarders: Vec::new(),
+            forwarder_ca_file: None,
             dnssec_validation: defaults.dnssec_validation,
             query_timeout_ms: defaults.query_timeout.as_millis() as u64,
             ipv6: defaults.ipv6,
@@ -338,9 +344,31 @@ impl Config {
         })
     }
 
-    /// Forwarders as socket addresses; a bare IP means port 53.
-    pub fn forwarders(&self) -> Result<Vec<SocketAddr>, String> {
-        parse_addrs(&self.recursion.forwarders).map_err(|e| format!("forwarders: {e}"))
+    /// Forwarders with their protocol; a bare IP means plain DNS on port 53.
+    pub fn forwarders(&self) -> Result<Vec<Upstream>, String> {
+        self.recursion
+            .forwarders
+            .iter()
+            .map(|f| Upstream::parse(f).map_err(|e| format!("forwarders: {e}")))
+            .collect()
+    }
+
+    /// The extra CA certificates for encrypted forwarders.
+    fn forwarder_roots(&self) -> Result<Vec<CertificateDer<'static>>, String> {
+        let Some(file) = &self.recursion.forwarder_ca_file else {
+            return Ok(Vec::new());
+        };
+        let path = self.resolve_path(file);
+        let certs = CertificateDer::pem_file_iter(&path)
+            .and_then(|certs| certs.collect::<Result<Vec<_>, _>>())
+            .map_err(|e| format!("forwarder_ca_file {}: {e}", path.display()))?;
+        if certs.is_empty() {
+            return Err(format!(
+                "forwarder_ca_file {}: no certificates",
+                path.display()
+            ));
+        }
+        Ok(certs)
     }
 
     pub fn server_config(&self) -> ServerConfig {
@@ -380,6 +408,7 @@ impl Config {
     pub fn resolver_config(&self) -> Result<ResolverConfig, String> {
         Ok(ResolverConfig {
             forwarders: self.forwarders()?,
+            forwarder_roots: self.forwarder_roots()?,
             root_hints: ROOT_HINTS
                 .iter()
                 .map(|s| s.parse().expect("valid IP"))
@@ -440,7 +469,9 @@ mod tests {
         assert!(toml::from_str::<Config>("[server]\nlisen = []\n").is_err());
         let mut c: Config =
             toml::from_str("[recursion]\nforwarders = [\"1.1.1.1\", \"[::1]:5353\"]\n").unwrap();
-        assert_eq!(c.forwarders().unwrap()[0].port(), 53);
+        assert_eq!(c.forwarders().unwrap()[0].addr.port(), 53);
+        c.recursion.forwarders = vec!["tls://9.9.9.9#dns.quad9.net".into()];
+        assert_eq!(c.forwarders().unwrap()[0].addr.port(), 853);
         c.recursion.forwarders.push("nope".into());
         assert!(c.forwarders().is_err());
         let c: Config = toml::from_str("[recursion]\nenabled = false\n").unwrap();

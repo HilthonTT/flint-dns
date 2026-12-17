@@ -16,7 +16,7 @@
 
 ## Features
 
-- **Recursive resolution** from the root servers, or via upstream forwarders, with CNAME chasing, per-request query budgets and **QNAME minimisation** (RFC 9156). Upstream servers are picked by measured round-trip time, and a slow server's question goes to the next one in parallel.
+- **Recursive resolution** from the root servers, or via upstream forwarders (plain DNS, DNS-over-TLS or DNS-over-HTTPS), with CNAME chasing, per-request query budgets and **QNAME minimisation** (RFC 9156). Upstream servers are picked by measured round-trip time, and a slow server's question goes to the next one in parallel.
 - **DNSSEC validation** (RFC 4033–4035, 5155): a chain of trust anchored at the built-in IANA root keys (KSK-2017 and KSK-2024). Supports RSA/SHA-1/256/512, ECDSA P-256/P-384 and Ed25519, and verifies authenticated denial of existence with both NSEC and NSEC3, including opt-out. Also checks the "no closer match" proof behind wildcard answers and CNAMEs synthesized from DNAME (RFC 6672). Bogus answers become `SERVFAIL`, with an Extended DNS Error (RFC 8914) saying which check failed. Validated answers get the `AD` flag. Clients can opt out with `CD`.
 - **Cache poisoning defenses** besides DNSSEC: random query IDs and source ports, connected sockets, reply/question matching, bailiwick scrubbing of every upstream response, downgrade-resistant proofs of insecure delegations, and glue that is never served as an answer.
 - **Authoritative zones** from standard zone files: referrals with glue, wildcards, CNAME and DNAME, empty non-terminals, negative answers with SOA, and DNSSEC records for signed zones.
@@ -168,7 +168,6 @@ Known gaps:
 - Zone transfers are authorized by source address only. There is no TSIG (RFC 8945), so only allow transfers over networks you trust.
 - IXFR is answered with a full zone (allowed by RFC 1995). flintdns doesn't keep zone history to send differences.
 - No dynamic updates (RFC 2136), DNS cookies (RFC 7873) or catalog zones.
-- The upstream side of the resolver uses plain UDP/TCP. It can't forward over DoT or DoH yet.
 - Online signing uses ECDSA P-256 and doesn't roll keys automatically.
 - TLS uses the `ring` crypto provider, which has no post-quantum key exchange.
 

@@ -20,6 +20,7 @@ All notable changes to this project are documented here. The format follows
 - Aggressive use of validated NSEC/NSEC3 records (RFC 8198, `recursion.aggressive_nsec`).
 - Query coalescing: concurrent identical questions share one resolution.
 - Prometheus metrics at `/metrics` and a `/health` probe (`server.metrics_listen`).
+- Forwarding over DNS-over-TLS and DNS-over-HTTPS: `forwarders = ["tls://1.1.1.1#cloudflare-dns.com", "https://9.9.9.9/dns-query#dns.quad9.net"]`. Certificates are checked against the system's root store, plus `recursion.forwarder_ca_file` if set. DoT connections are reused, and DoH queries share one HTTP/2 connection per forwarder.
 - QNAME minimisation (RFC 9156, `recursion.qname_minimisation`, on by default): the root and TLD servers see only the labels they need to give a referral, not the full name being resolved. Servers that answer the shortened queries with NXDOMAIN or an error are asked the full question.
 - Serve-stale (RFC 8767): when resolution fails, expired answers are served for up to `cache.serve_stale_secs` (1 day by default, 0 disables) with a 30-second TTL and the *Stale Answer* extended error.
 - Prefetching: a cached answer that is asked for in the last tenth of its lifetime is refreshed in the background (`cache.prefetch`, on by default). Library users enable it by creating the resolver with `Resolver::into_shared`.
@@ -27,6 +28,7 @@ All notable changes to this project are documented here. The format follows
 - Fuzz targets (`fuzz/`) for the message parser, zone file parser, names and the request handler, with a smoke run in CI.
 
 ### Changed
+- `ResolverConfig::forwarders` is a list of `Upstream`s (address and protocol). `SocketAddr` converts with `.into()`.
 - Upstream servers are chosen by smoothed round-trip time instead of at random. Servers that keep failing are held back with exponential backoff, and when a server is slow to answer the next one is asked in parallel (at most three at once). The `flintdns_upstream_hedged_queries_total` metric counts those parallel queries.
 - The answer cache is split into 16 independently locked shards that each evict their least recently used answer. Previously one lock covered the whole cache, and a full cache sorted every entry while holding it.
 - The delegation and zone-trust caches evict their least recently used entries when full instead of being emptied, so a flood of lookups in random zones can no longer flush them.

@@ -1,34 +1,45 @@
-"""Generate flintdns's sticker-style brand art: logo, mark and README banner.
+"""Generate flintdns's brand art: logo, mark and README banner.
 
-The letters are real glyph outlines (M PLUS Rounded 1c ExtraBold for the Latin
-wordmark, M PLUS Rounded 1c Black for the katakana), so the SVGs need no fonts
-to display. The fonts are under the SIL Open Font License and are not stored in
-the repo. Only the Python standard library is used; the TrueType outlines are
-read directly:
+The look is an inked manga sticker, the same build as its sister project otakrawl:
+bubbly charcoal letters on black with a halftone screentone and a gloss mark, a white keyline
+and a hard ink shadow, a katakana sound effect, and a scalloped badge holding a
+knapped flint with a keyhole, striking sparks. The banner is a manga panel with
+focus lines, halftone corners and two DNS delegation trees (root, TLDs, names;
+the lit knots are cached answers).
 
-    python scripts/brand.py --latin MPLUSRounded1c-ExtraBold.ttf \
-        --kana MPLUSRounded1c-Black.ttf --png
+The letters are real glyph outlines (Fredoka Bold for the Latin wordmark, M PLUS
+Rounded 1c Black for the katakana), so the SVGs need no fonts to display. Both
+fonts are under the SIL Open Font License and are not stored in the repo. Only the
+Python standard library is used, so the fonts must be static TrueType files; Google
+Fonts serves a static Fredoka Bold through its CSS API
+(https://fonts.googleapis.com/css2?family=Fredoka:wght@700 lists the .ttf):
+
+    python scripts/brand.py --latin Fredoka-Bold.ttf --kana MPLUSRounded1c-Black.ttf --png
 
 ``--png`` also renders PNGs through a headless Chromium-family browser
-(``--browser``, e.g. Chrome or Edge; on WSL a Windows ``msedge.exe`` works).
+(``--browser``, e.g. Chrome or Edge; on WSL a Windows ``chrome.exe`` works).
 ImageMagick's SVG renderer drops the banner's gradient and clip, so it is not used.
+The banner PNG is then compressed with pngquant and optipng when they are installed.
 """
 
 from __future__ import annotations
 
 import argparse
 import math
+import random
 import shutil
 import struct
 import subprocess
 from pathlib import Path
 
-# Gray flint letters on black; the sparks are the only warm accent.
-FILL, LINE, DEPTH, GLOSS = "#c9cdd3", "#4a4e56", "#1b1d21", "#ffffff"
-STICKER, SHADOW = "#ffffff", "#3a3d44"
-SPARK, SPARK_LINE, SPARK_DEEP = "#ffd25e", "#f07f1d", "#9c4310"
-STONE, STONE_LIGHT, STONE_DARK = "#4b4f57", "#7c818a", "#1b1d21"
+# Charcoal letters on black, with ember sparks as the only warm accent.
+FILL, LINE, DEPTH, GLOSS = "#3a3d45", "#17181c", "#050506", "#ffffff"
+TONE = "#6a6f7a"
+INK, PAPER = "#0b0b0d", "#ffffff"
+SPARK, EMBER, EMBER_DEEP = "#ffd25e", "#f0781e", "#a3410f"
+STONE, STONE_LIGHT = "#8a8f99", "#c3c7cf"
 WORD, KANA = "flintdns", "フリントディーエヌエス"
+J = 'stroke-linejoin="round"'
 
 
 # ---- glyph outlines --------------------------------------------------------------
@@ -228,8 +239,107 @@ def contour_path(pts: list[tuple[float, float, bool]]) -> str:
     return " ".join(d) + " Z"
 
 
-def width(glyphs: list[dict]) -> tuple[float, float]:
-    return min(g["box"][0] for g in glyphs), max(g["box"][2] for g in glyphs)
+def span(glyphs: list[dict]) -> tuple[float, float, float, float]:
+    return (
+        min(g["box"][0] for g in glyphs),
+        min(g["box"][1] for g in glyphs),
+        max(g["box"][2] for g in glyphs),
+        max(g["box"][3] for g in glyphs),
+    )
+
+
+# ---- shared paint ----------------------------------------------------------------
+def defs() -> str:
+    """Screentone dots and the mask that fades them in towards the bottom of each shape."""
+    return (
+        "<defs>"
+        '<pattern id="tone" width="11" height="11" patternUnits="userSpaceOnUse" patternTransform="rotate(45)">'
+        f'<circle cx="5.5" cy="5.5" r="2.6" fill="{TONE}"/></pattern>'
+        '<linearGradient id="fade" x1="0" y1="0" x2="0" y2="1">'
+        '<stop offset="0.42" stop-color="#000"/><stop offset="1" stop-color="#fff"/></linearGradient>'
+        '<mask id="lower" maskContentUnits="objectBoundingBox">'
+        '<rect width="1" height="1" fill="url(#fade)"/></mask>'
+        "</defs>"
+    )
+
+
+def gloss(x: float, y: float, k: float, w: float, dot: float) -> str:
+    """The highlight every shape shares: a short curve and a dot under it."""
+    return (
+        f'<path d="M{x:.1f} {y + k:.1f} Q{x:.1f} {y:.1f} {x + k:.1f} {y - k * 0.35:.1f}" fill="none" '
+        f'stroke="{GLOSS}" stroke-width="{w:.1f}" stroke-linecap="round"/>'
+        f'<circle cx="{x - k * 0.05:.1f}" cy="{y + k * 1.55:.1f}" r="{dot:.1f}" fill="{GLOSS}"/>'
+    )
+
+
+def inked(
+    glyphs: list[dict],
+    moves: list[tuple[float, float]],
+    *,
+    line: float,
+    pad: float,
+    depth: float,
+    ink: float,
+    shadow: tuple[float, float] = (8, 12),
+    fill: str = FILL,
+    edge: str = LINE,
+    deep: str = DEPTH,
+    tone: bool = True,
+    shine: list[tuple[float, float]] | None = None,
+) -> str:
+    """Ink shadow and outline, a white keyline, then the letters with depth, screentone and shine.
+
+    ``shine`` places each glyph's highlight as a fraction of its box; None leaves it out.
+    """
+
+    def each(fmt: str, key: str = "d") -> str:
+        return "".join(
+            f'<g transform="translate(0 {dy}) rotate({r} {g["cx"]:.1f} {g["cy"]:.1f})">{fmt.format(d=g[key])}</g>'
+            for g, (r, dy) in zip(glyphs, moves)
+        )
+
+    # The ink and paper layers use only the outer contours, so counters stay
+    # solid behind the letter instead of filling with ink.
+    out = [
+        each(
+            f'<path d="{{d}}" fill="{INK}" stroke="{INK}" stroke-width="{line + pad + ink}" {J} '
+            f'transform="translate({shadow[0]} {shadow[1]})"/>',
+            "outer",
+        ),
+        each(f'<path d="{{d}}" fill="{INK}" stroke="{INK}" stroke-width="{line + pad + ink}" {J}/>', "outer"),
+        each(f'<path d="{{d}}" fill="{PAPER}" stroke="{PAPER}" stroke-width="{line + pad}" {J}/>', "outer"),
+        each(
+            f'<path d="{{d}}" fill="{deep}" stroke="{deep}" stroke-width="{line}" {J} transform="translate(0 {depth})"/>'
+            f'<path d="{{d}}" fill="{edge}" stroke="{edge}" stroke-width="{line}" {J}/>'
+            f'<path d="{{d}}" fill="{fill}"/>'
+            + ('<path d="{d}" fill="url(#tone)" mask="url(#lower)" opacity="0.55"/>' if tone else "")
+        ),
+    ]
+    if shine:
+        marks = []
+        for g, (r, dy), (fx, fy) in zip(glyphs, moves, shine):
+            x0, y0, x1, y1 = g["box"]
+            w, h = x1 - x0, y1 - y0
+            k = min(w, h) * 0.16
+            marks.append(
+                f'<g transform="translate(0 {dy}) rotate({r} {g["cx"]:.1f} {g["cy"]:.1f})">'
+                + gloss(x0 + w * fx, y0 + h * fy, k, max(5, line * 0.45), max(2.6, line * 0.24))
+                + "</g>"
+            )
+        out.append("".join(marks))
+    return "\n".join(out)
+
+
+def ticks(x: float, y: float, s: float) -> str:
+    """Three impact strokes, the way manga marks a sound going off."""
+    d = " ".join(
+        f"M{x - (a + 18) * s:.1f} {y + b * s:.1f} L{x - a * s:.1f} {y + c * s:.1f}"
+        for a, b, c in ((6, -22, -12), (8, 2, 2), (6, 26, 16))
+    )
+    return (
+        f'<path d="{d}" stroke="{INK}" stroke-width="{11 * s:.1f}" stroke-linecap="round"/>'
+        f'<path d="{d}" stroke="{PAPER}" stroke-width="{4.5 * s:.1f}" stroke-linecap="round"/>'
+    )
 
 
 # ---- shapes ------------------------------------------------------------------------
@@ -252,162 +362,89 @@ def star(cx: float, cy: float, r: float, inner: float = 0.5, rot: float = -90) -
     return "M" + " L".join(pts) + " Z"
 
 
-# A knapped flint, drawn around (0, 0) at about 136 units tall, and a spark.
+def sparkle(cx: float, cy: float, r: float, rot: float = 0, waist: float = 0.12) -> str:
+    """A four-point spark: straight tips joined by curves that pinch in to ``waist``."""
+    t = math.radians(rot)
+    tips = [(cx + r * math.cos(t + i * math.pi / 2), cy + r * math.sin(t + i * math.pi / 2)) for i in range(4)]
+    d = f"M{tips[0][0]:.1f} {tips[0][1]:.1f}"
+    for i in range(4):
+        a = t + i * math.pi / 2 + math.pi / 4
+        nx, ny = tips[(i + 1) % 4]
+        d += f" Q{cx + r * waist * math.cos(a):.1f} {cy + r * waist * math.sin(a):.1f} {nx:.1f} {ny:.1f}"
+    return d + " Z"
+
+
+# A knapped flint, drawn around (0, 0) at about 136 units tall.
 FLINT = "M-4 -68 L30 -44 L46 -4 L36 38 L6 66 L-26 56 L-46 22 L-40 -24 Z"
 FACETS = "M-4 -68 L-8 -26 L-40 -24 M-8 -26 L14 -12 L46 -4 M14 -12 L10 30 L36 38 M10 30 L-20 24 L-46 22 M-20 24 L-26 56 M10 30 L6 66"
-SPARKLE = "M0 -60 Q6 -6 60 0 Q6 6 0 60 Q-6 6 -60 0 Q-6 -6 0 -60 Z"
 
 
-def spark(cx: float, cy: float, s: float, rot: float = 0) -> str:
-    """A small four-point spark (no sticker backing)."""
+def spark(cx: float, cy: float, r: float, rot: float = 0) -> str:
+    """A small inked spark, with no sticker backing."""
+    p = sparkle(cx, cy, r, rot)
     return (
-        f'<g transform="translate({cx:.1f} {cy:.1f}) rotate({rot}) scale({s:.3f})">'
-        f'<path d="{SPARKLE}" fill="{SPARK}" stroke="{SPARK_LINE}" stroke-width="{8 / s * 0.5:.1f}" '
-        'stroke-linejoin="round"/></g>'
+        f'<path d="{p}" fill="{INK}" stroke="{INK}" stroke-width="{r * 0.32:.1f}" {J}/>'
+        f'<path d="{p}" fill="{SPARK}" stroke="{EMBER}" stroke-width="{r * 0.12:.1f}" {J}/>'
     )
 
 
 def flint(cx: float, cy: float, s: float, rot: float = 0) -> str:
-    """A knapped flint with a keyhole, striking sparks: DNS you can trust."""
-    sw = 7
+    """A knapped flint with a keyhole, inked like the letters."""
     return (
         f'<g transform="translate({cx:.1f} {cy:.1f}) rotate({rot}) scale({s:.3f})" '
         'stroke-linejoin="round" stroke-linecap="round">'
-        f'<path d="{FLINT}" fill="{STONE_DARK}" stroke="{STONE_DARK}" stroke-width="{sw}" transform="translate(0 7)"/>'
-        f'<path d="{FLINT}" fill="{STONE}" stroke="{STONE_DARK}" stroke-width="{sw}"/>'
+        f'<path d="{FLINT}" fill="{INK}" stroke="{INK}" stroke-width="16" transform="translate(0 8)"/>'
+        f'<path d="{FLINT}" fill="{STONE}" stroke="{INK}" stroke-width="10"/>'
         f'<path d="M-4 -68 L-8 -26 L-40 -24 Z" fill="{STONE_LIGHT}"/>'
         f'<path d="M-8 -26 L14 -12 L46 -4 L30 -44 L-4 -68 Z" fill="{STONE_LIGHT}" opacity="0.55"/>'
-        f'<path d="{FACETS}" fill="none" stroke="{STONE_DARK}" stroke-width="4" opacity="0.7"/>'
-        f'<path d="{FLINT}" fill="none" stroke="{STONE_DARK}" stroke-width="{sw}"/>'
-        f'<path d="M-30 -20 L-34 12" fill="none" stroke="{GLOSS}" stroke-width="6" opacity="0.8"/>'
-        f'<circle cx="2" cy="10" r="11" fill="{STONE_DARK}"/>'
-        f'<path d="M-4 14 L8 14 L12 38 L-8 38 Z" fill="{STONE_DARK}"/>'
+        f'<path d="{FACETS}" fill="none" stroke="{INK}" stroke-width="4" opacity="0.6"/>'
+        f'<path d="{FLINT}" fill="none" stroke="{INK}" stroke-width="10"/>'
+        + gloss(-30, -26, 18, 7, 3.6)
+        + f'<circle cx="4" cy="12" r="12" fill="{INK}"/>'
+        f'<path d="M-3 16 L11 16 L15 40 L-7 40 Z" fill="{INK}"/>'
         "</g>"
     )
 
 
 def badge(cx: float, cy: float, r: float, sticker: bool = True) -> str:
-    """Scalloped badge holding the keyhole flint and its sparks."""
+    """Scalloped badge holding the keyhole flint, striking sparks: DNS, struck from trust."""
     ring, inner = scallop(cx, cy, r), scallop(cx, cy, r * 0.8, amp=r * 0.04)
+    disc = scallop(cx, cy, r + 22, amp=0)
     s = []
     if sticker:
-        s.append(f'<path d="{scallop(cx, cy, r + 22, amp=0)}" fill="{SHADOW}" transform="translate(8 14)"/>')
-        s.append(f'<path d="{scallop(cx, cy, r + 22, amp=0)}" fill="{STICKER}"/>')
-    k = r / 165
+        s += [
+            f'<path d="{disc}" fill="{INK}" stroke="{INK}" stroke-width="16" transform="translate(8 12)"/>',
+            f'<path d="{disc}" fill="{INK}" stroke="{INK}" stroke-width="16"/>',
+            f'<path d="{disc}" fill="{PAPER}"/>',
+        ]
+    k = r / 120
     s += [
-        f'<path d="{ring}" fill="#7d8494" transform="translate(0 9)"/>',
-        f'<path d="{ring}" fill="#d4d7e0" stroke="#7d8494" stroke-width="6" stroke-linejoin="round"/>',
-        f'<path d="{inner}" fill="#f1f2f4" stroke="{LINE}" stroke-width="6" stroke-linejoin="round"/>',
-        flint(cx - r * 0.14, cy + r * 0.08, k * 1.3, rot=-14),
-        spark(cx + r * 0.36, cy - r * 0.3, k * 0.5, rot=10),
-        spark(cx + r * 0.5, cy + r * 0.12, k * 0.3, rot=-8),
-        spark(cx + r * 0.12, cy - r * 0.54, k * 0.28, rot=20),
+        f'<path d="{ring}" fill="{DEPTH}" stroke="{DEPTH}" stroke-width="6" {J} transform="translate(0 9)"/>',
+        f'<path d="{ring}" fill="{LINE}" stroke="{LINE}" stroke-width="6" {J}/>',
+        f'<path d="{inner}" fill="{FILL}" stroke="{PAPER}" stroke-width="5" {J}/>',
+        f'<path d="{inner}" fill="url(#tone)" mask="url(#lower)" opacity="0.55"/>',
+        flint(cx - r * 0.14, cy + r * 0.06, k * 0.92, rot=-14),
+        spark(cx + r * 0.4, cy - r * 0.24, 24 * k, rot=8),
+        spark(cx + r * 0.48, cy + r * 0.24, 15 * k, rot=-10),
+        spark(cx + r * 0.14, cy - r * 0.5, 13 * k, rot=20),
     ]
     return "\n".join(s)
 
 
-def shape_sticker(p: str, fill: str = SPARK, line: str = SPARK_LINE, deep: str = SPARK_DEEP) -> str:
-    """Any closed path in the sticker build: shadow, white edge, depth, then the glossy face."""
+def sticker(p: str, line: float = 8, keyline: float = 30, ink: float = 14) -> str:
+    """Any closed path in the sticker build: ink shadow and outline, white keyline, depth, face."""
     return "\n".join(
         [
-            (
-                f'<path d="{p}" fill="{SHADOW}" stroke="{SHADOW}" stroke-width="30" stroke-linejoin="round" '
-                'transform="translate(5 9)"/>'
-            ),
-            f'<path d="{p}" fill="{STICKER}" stroke="{STICKER}" stroke-width="30" stroke-linejoin="round"/>',
-            (
-                f'<path d="{p}" fill="{deep}" stroke="{deep}" stroke-width="8" stroke-linejoin="round" '
-                'transform="translate(0 5)"/>'
-            ),
-            f'<path d="{p}" fill="{fill}" stroke="{line}" stroke-width="8" stroke-linejoin="round"/>',
+            f'<path d="{p}" fill="{INK}" stroke="{INK}" stroke-width="{keyline + ink}" {J} transform="translate(6 9)"/>',
+            f'<path d="{p}" fill="{INK}" stroke="{INK}" stroke-width="{keyline + ink}" {J}/>',
+            f'<path d="{p}" fill="{PAPER}" stroke="{PAPER}" stroke-width="{keyline}" {J}/>',
+            f'<path d="{p}" fill="{EMBER_DEEP}" stroke="{EMBER_DEEP}" stroke-width="{line}" {J} transform="translate(0 5)"/>',
+            f'<path d="{p}" fill="{SPARK}" stroke="{EMBER}" stroke-width="{line}" {J}/>',
         ]
     )
 
 
-def star_sticker(cx: float, cy: float, r: float) -> str:
-    return shape_sticker(star(cx, cy, r))
-
-
-def spark_sticker(cx: float, cy: float, r: float, rot: float = 0) -> str:
-    """A big four-point spark, in the same sticker build as the star."""
-    t = math.radians(rot)
-    pts = []
-    for i in range(4):
-        a = t + i * math.pi / 2
-        tip = (cx + r * math.cos(a), cy + r * math.sin(a))
-        mid = a + math.pi / 4
-        ctl = (cx + r * 0.12 * math.cos(mid), cy + r * 0.12 * math.sin(mid))
-        pts.append((tip, ctl))
-    d = f"M{pts[0][0][0]:.1f} {pts[0][0][1]:.1f}"
-    for i in range(4):
-        (_, ctl), (nxt, _) = pts[i], pts[(i + 1) % 4]
-        d += f" Q{ctl[0]:.1f} {ctl[1]:.1f} {nxt[0]:.1f} {nxt[1]:.1f}"
-    return shape_sticker(d + " Z")
-
-
-# ---- bubble letters ------------------------------------------------------------------
-def tilt(g: dict, rot: float, dy: float) -> str:
-    return f"translate(0 {dy}) rotate({rot} {g['cx']:.1f} {g['cy']:.1f})"
-
-
-def bubble(
-    glyphs: list[dict],
-    jitter: list[tuple[float, float]],
-    *,
-    line: float,
-    pad: float,
-    depth: float,
-    sticker: bool = True,
-    gloss: bool = True,
-    fill: str = FILL,
-    edge: str = LINE,
-    deep: str = DEPTH,
-    shine_at: list[tuple[float, float]] | None = None,
-) -> str:
-    """Sticker back (shadow + white edge) under every glyph first, then the glossy letters."""
-
-    def each(fmt: str, key: str = "d") -> str:
-        return "".join(
-            f'<g transform="{tilt(g, r, dy)}">{fmt.format(d=g[key])}</g>' for g, (r, dy) in zip(glyphs, jitter)
-        )
-
-    j = 'stroke-linejoin="round"'
-    out = []
-    if sticker:
-        out.append(
-            each(
-                f'<path d="{{d}}" fill="{SHADOW}" stroke="{SHADOW}" stroke-width="{line + pad + 8}" {j} '
-                'transform="translate(7 12)"/>',
-                "outer",
-            )
-        )
-        out.append(
-            each(f'<path d="{{d}}" fill="{STICKER}" stroke="{STICKER}" stroke-width="{line + pad}" {j}/>', "outer")
-        )
-    out.append(
-        each(
-            f'<path d="{{d}}" fill="{deep}" stroke="{deep}" stroke-width="{line}" {j} '
-            f'transform="translate(0 {depth})"/>'
-            f'<path d="{{d}}" fill="{edge}" stroke="{edge}" stroke-width="{line}" {j}/>'
-            f'<path d="{{d}}" fill="{fill}"/>'
-        )
-    )
-    if gloss:
-        shine = []
-        spots = shine_at or [(0.2, 0.16)] * len(glyphs)
-        for g, (r, dy), (fx, fy) in zip(glyphs, jitter, spots):
-            x0, y0, x1, y1 = g["box"]
-            w, h = x1 - x0, y1 - y0
-            x, y = x0 + w * fx, y0 + h * fy
-            shine.append(
-                f'<g transform="{tilt(g, r, dy)}"><path d="M{x:.1f} {y + h * 0.12:.1f} l0 {-h * 0.08:.1f}" '
-                f'stroke="{GLOSS}" stroke-width="{max(5, line * 0.4):.1f}" stroke-linecap="round" '
-                'opacity="0.9"/></g>'
-            )
-        out.append("".join(shine))
-    return "\n".join(out)
-
-
+# ---- output ------------------------------------------------------------------------
 def svg(w: float, h: float, body: str, title: str = "flintdns") -> str:
     return (
         f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {w:.0f} {h:.0f}" '
@@ -416,112 +453,158 @@ def svg(w: float, h: float, body: str, title: str = "flintdns") -> str:
 
 
 # ---- assets --------------------------------------------------------------------------
-# Where each letter's gloss goes: "f", "l", "i" and "t" get it on the stem, "d" on its
-# ascender (the usual spot would land on the bowl's edge).
-SHINE = [(0.62, 0.1), (0.5, 0.1), (0.5, 0.42), (0.2, 0.16), (0.42, 0.2), (0.84, 0.1), (0.2, 0.16), (0.2, 0.16)]
+# Where each letter's highlight goes, as a fraction of its box: the thin letters
+# get it on the stem, "f" and "t" below their hook and crossbar, "d" on its ascender.
+SHINE = {
+    "f": (0.3, 0.2),
+    "l": (0.32, 0.12),
+    "i": (0.3, 0.42),
+    "n": (0.16, 0.28),
+    "t": (0.3, 0.14),
+    "d": (0.74, 0.1),
+    "s": (0.2, 0.22),
+}
 
 
 def wordmark(latin: Glyphs, kana: Glyphs) -> tuple[str, float, float]:
-    """The full logo: bubbly ``flintdns``, katakana under it, the flint badge, a star and a spark."""
-    letters = latin.run(WORD, 200, 70, 236, tracking=6)
-    jitter = [(-6, 2), (4, -4), (-3, 4), (5, -3), (-4, 2), (4, -3), (-5, 3), (3, -2)]
-    x0, x1 = width(letters)
-    kanas = kana.run(KANA, 50, 0, 0)
-    k0, k1 = width(kanas)
-    kx, ky = (x0 + x1) / 2 - (k0 + k1) / 2 - 40, 336
-    kanas = kana.run(KANA, 50, kx, ky)
-    W = x1 + 200
+    """The full logo: inked ``flintdns``, a katakana sound effect and the flint badge."""
+    letters = latin.run(WORD, 190, 70, 250, tracking=8)
+    moves = [(-4, 4), (3, -3), (-2, 3), (3, -4), (-3, 2), (2, -3), (-3, 3), (3, -2)]
+    x0, _, x1, _ = span(letters)
+    kanas = kana.run(KANA, 56, 0, 0, tracking=1)
+    kx = x0 + 120 - span(kanas)[0]
+    kanas = kana.run(KANA, 56, kx, 364, tracking=1)
+    kk0, ky0, kk1, ky1 = span(kanas)
+    kcx, kcy = (kk0 + kk1) / 2, (ky0 + ky1) / 2
+    W, H = x1 + 215, 430
     body = "\n".join(
         [
-            # The gloss on "d" goes on its stem: the usual spot is the bowl's edge.
-            bubble(letters, jitter, line=15, pad=46, depth=10, shine_at=SHINE),
-            star_sticker(x0 + 26, 50, 22),
-            spark_sticker(x1 - 4, 56, 40, 12),
-            bubble(kanas, [(0, 0)] * len(kanas), line=10, pad=22, depth=5, gloss=False, fill=LINE, edge=LINE),
-            badge(x1 + 96, 252, 72),
+            defs(),
+            inked(letters, moves, line=15, pad=30, depth=11, ink=16, shine=[SHINE[c] for c in WORD]),
+            f'<g transform="translate({kcx:.1f} {kcy:.1f}) skewX(-12) translate({-kcx:.1f} {-kcy:.1f})">'
+            + ticks(kk0 - 16, kcy, 1.0)
+            + inked(
+                kanas,
+                [(0, 0)] * len(kanas),
+                line=9,
+                pad=14,
+                depth=5,
+                ink=12,
+                shadow=(6, 8),
+                fill=FILL,
+                edge=LINE,
+                tone=False,
+            )
+            + "</g>",
+            sticker(sparkle(x1 + 150, 92, 38, rot=12)),
+            badge(x1 + 90, 250, 70),
         ]
     )
-    return body, W, 390
+    return body, W, H
 
 
 def mark(latin: Glyphs, flat: bool = False) -> str:
-    """Square icon: one bubble ``f`` and the flint badge."""
-    c = latin.run("f", 520, 0, 0)[0]
-    dx, dy = 210 - c["cx"], 230 - c["cy"]
-    c = latin.run("f", 520, dx, dy)
-    body = (
-        f'<g transform="rotate(-8 256 256)">'
-        f"{bubble(c, [(0, 0)], line=22, pad=0 if flat else 70, depth=14, sticker=not flat, shine_at=[SHINE[0]])}</g>\n"
-        f"{badge(380, 380, 92, sticker=not flat)}"
-    )
+    """Square icon: one inked ``f`` with the flint badge and a spark."""
+    c = latin.run("f", 500, 0, 0)[0]
+    dx, dy = 215 - c["cx"], 225 - c["cy"]
+    c = latin.run("f", 500, dx, dy)
+    if flat:
+        f = inked(c, [(0, 0)], line=22, pad=0, depth=14, ink=0, shadow=(0, 0), shine=[SHINE["f"]])
+        # No ink or keyline round the flat mark: blank out those passes.
+        for colour in (INK, PAPER):
+            f = f.replace(f'fill="{colour}" stroke="{colour}" stroke-width="22"', 'fill="none" stroke="none"')
+    else:
+        f = inked(c, [(0, 0)], line=22, pad=50, depth=14, ink=20, shadow=(10, 14), shine=[SHINE["f"]])
+    body = f'<g transform="rotate(-8 256 256)">{f}</g>\n{badge(380, 380, 92, sticker=not flat)}'
     if not flat:
-        body += "\n" + star_sticker(420, 92, 26)
-    return svg(512, 512, f'<g transform="translate(256 256) scale(0.9) translate(-256 -256)">{body}</g>')
+        body += "\n" + sticker(sparkle(418, 96, 34, rot=12))
+    return svg(512, 512, f'{defs()}<g transform="translate(256 256) scale(0.9) translate(-256 -256)">{body}</g>')
 
 
 def banner(word: str, ww: float, wh: float) -> str:
-    """README banner: the wordmark on a black-to-charcoal gradient with a faint icon pattern."""
+    """README banner: a manga panel with focus lines, halftone corners and two
+    resolution trees, from a root down through TLDs to names, some already cached."""
     BW, BH = 2400, 1260
+    rnd = random.Random(7)
+    scale = min(1.9, (BW - 420) / ww)
+    tx, ty = (BW - ww * scale) / 2, (BH - wh * scale) / 2 - 10
+    cx, cy = BW / 2, BH / 2
 
-    def p_flint(x: float, y: float) -> str:
-        return (
-            f'<g transform="translate({x} {y}) scale(0.6)" fill="none" stroke-width="13" '
-            f'stroke-linejoin="round" stroke-linecap="round"><path d="{FLINT}"/>'
-            '<path d="M-4 -68 L-8 -26 L-40 -24 M-8 -26 L14 -12 L46 -4 M14 -12 L10 30 L-20 24"/></g>'
+    # Focus lines: thin wedges aimed at the wordmark, leaving its middle clear.
+    rays = []
+    for _ in range(170):
+        a = rnd.uniform(0, 2 * math.pi)
+        r0 = rnd.uniform(0.78, 1.15)
+        w = rnd.uniform(0.004, 0.014)
+        ox, oy = 1700 * math.cos(a), 1700 * math.sin(a)
+        ix, iy = r0 * 820 * math.cos(a), r0 * 470 * math.sin(a)
+        px, py = -math.sin(a) * w * 1700, math.cos(a) * w * 1700
+        rays.append(
+            f"M{cx + ix:.0f} {cy + iy:.0f} L{cx + ox + px:.0f} {cy + oy + py:.0f} L{cx + ox - px:.0f} {cy + oy - py:.0f} Z"
         )
 
-    def p_bolt(x: float, y: float) -> str:
-        return (
-            f'<path d="M{x + 8} {y - 46} L{x - 22} {y + 6} H{x + 2} L{x - 8} {y + 46} L{x + 24} {y - 8} '
-            f'H{x} Z" fill="none" stroke-width="8" stroke-linejoin="round"/>'
-        )
+    def tree(ox: float, oy: float, a0: float, a1: float) -> str:
+        """A DNS delegation tree fanning out of a corner: the root, TLDs, then names.
+        Lit knots are answers already in the cache."""
+        radii, fan = (0, 220, 410, 580), (3, 2, 2)
+        nodes = [[(ox, oy, a0, a1)]]
+        for depth, n in enumerate(fan, start=1):
+            level = []
+            for _, _, b0, b1 in nodes[-1]:
+                for i in range(n):
+                    c0, c1 = b0 + (b1 - b0) * i / n, b0 + (b1 - b0) * (i + 1) / n
+                    a = math.radians((c0 + c1) / 2 + rnd.uniform(-3, 3))
+                    level.append((ox + radii[depth] * math.cos(a), oy + radii[depth] * math.sin(a), c0, c1))
+            nodes.append(level)
+        lines, knots = [], []
+        for parents, kids in zip(nodes, nodes[1:]):
+            per = len(kids) // len(parents)
+            for i, (x, y, _, _) in enumerate(kids):
+                px, py = parents[i // per][:2]
+                lines.append(f"M{px:.0f} {py:.0f} L{x:.0f} {y:.0f}")
+        for depth, level in enumerate(nodes[1:], start=1):
+            for x, y, _, _ in level:
+                lit = rnd.random() < 0.3
+                r = (14, 11, 9)[depth - 1]
+                knots.append(
+                    f'<circle cx="{x:.0f}" cy="{y:.0f}" r="{r + 2 if lit else r}" '
+                    + (f'fill="{EMBER}" fill-opacity="0.7" stroke="none"/>' if lit else 'fill="none"/>')
+                )
+        return f'<path d="{" ".join(lines)}" fill="none" stroke-width="4"/><g stroke-width="4">{"".join(knots)}</g>'
 
-    def p_globe(x: float, y: float) -> str:
-        r = 44
-        return (
-            f'<g fill="none" stroke-width="8" stroke-linecap="round"><circle cx="{x}" cy="{y}" r="{r}"/>'
-            f'<ellipse cx="{x}" cy="{y}" rx="{r * 0.42:.0f}" ry="{r}"/>'
-            f'<path d="M{x - r} {y} H{x + r} M{x - r * 0.86:.0f} {y - r * 0.5:.0f} H{x + r * 0.86:.0f} '
-            f'M{x - r * 0.86:.0f} {y + r * 0.5:.0f} H{x + r * 0.86:.0f}"/></g>'
-        )
+    def halftone(ox: float, oy: float, reach: float) -> str:
+        dots, step = [], 28
+        for gy in range(0, BH + step, step):
+            for gx in range(0, BW + step, step):
+                x, y = gx + (step / 2 if (gy // step) % 2 else 0), gy
+                t = 1 - math.hypot(x - ox, y - oy) / reach
+                if t > 0.06:
+                    dots.append(f'<circle cx="{x:.0f}" cy="{y:.0f}" r="{11 * t**1.2:.1f}"/>')
+        return "".join(dots)
 
-    def p_key(x: float, y: float) -> str:
-        return (
-            '<g fill="none" stroke-width="8" stroke-linecap="round" stroke-linejoin="round">'
-            f'<circle cx="{x - 30}" cy="{y}" r="22"/><circle cx="{x - 30}" cy="{y}" r="6"/>'
-            f'<path d="M{x - 8} {y} H{x + 50} M{x + 34} {y} V{y + 18} M{x + 48} {y} V{y + 14}"/></g>'
-        )
-
-    def p_star(x: float, y: float) -> str:
-        return f'<path d="{star(x, y, 40, inner=0.48)}" fill="none" stroke-width="8" stroke-linejoin="round"/>'
-
-    def p_sparkle(x: float, y: float) -> str:
-        r = 38
-        return (
-            f'<path d="M{x} {y - r} Q{x} {y} {x + r} {y} Q{x} {y} {x} {y + r} Q{x} {y} {x - r} {y} '
-            f'Q{x} {y} {x} {y - r} Z" fill="none" stroke-width="8" stroke-linejoin="round"/>'
-        )
-
-    pattern = [p_flint, p_globe, p_star, p_bolt, p_key, p_sparkle]
-    icons, k = [], 0
-    for row in range(6):
-        for col in range(9):
-            x = col * 290 + (145 if row % 2 else 0)
-            y = row * 230 + 90
-            icons.append(f'<g transform="rotate({(-14, 9, -6, 12)[k % 4]} {x} {y})">{pattern[k % 6](x, y)}</g>')
-            k += 5
-    scale = min(1.95, (BW - 360) / ww)
-    tx, ty = (BW - ww * scale) / 2, (BH - wh * scale) / 2 + 10
+    # A few loose sparks flying off towards the top right, as if struck from the badge.
+    loose = "".join(
+        spark(x, y, r, rot)
+        for x, y, r, rot in ((2010, 250, 16, 10), (2120, 360, 11, -14), (1930, 170, 9, 24), (2190, 210, 8, 4))
+    )
     body = f"""<defs>
-<linearGradient id="bg" x1="0" y1="0" x2="0" y2="1">
-<stop offset="0" stop-color="#0a0a0b"/><stop offset="0.55" stop-color="#18191c"/><stop offset="1" stop-color="#3a3c41"/>
+<linearGradient id="bg" x1="0" y1="0" x2="0.35" y2="1">
+<stop offset="0" stop-color="#050506"/><stop offset="0.55" stop-color="#101114"/><stop offset="1" stop-color="#26272c"/>
 </linearGradient>
+<radialGradient id="glow" cx="0.5" cy="0.5" r="0.5">
+<stop offset="0" stop-color="#ffffff" stop-opacity="0.08"/><stop offset="1" stop-color="#ffffff" stop-opacity="0"/>
+</radialGradient>
 <clipPath id="r"><rect width="{BW}" height="{BH}" rx="120"/></clipPath>
 </defs>
 <g clip-path="url(#r)">
 <rect width="{BW}" height="{BH}" fill="url(#bg)"/>
-<g stroke="#ffffff" opacity="0.09">{"".join(icons)}</g>
+<g fill="#ffffff" fill-opacity="0.09">{halftone(BW, 0, 900)}{halftone(0, BH, 900)}</g>
+<path d="{" ".join(rays)}" fill="#ffffff" fill-opacity="0.07"/>
+<ellipse cx="{cx}" cy="{cy}" rx="1050" ry="520" fill="url(#glow)"/>
+<g stroke="#ffffff" stroke-opacity="0.16">{tree(-20, -20, 2, 88)}{tree(BW + 20, BH + 20, 182, 268)}</g>
+{loose}
 <g transform="translate({tx:.0f} {ty:.0f}) scale({scale:.3f})">{word}</g>
+<rect x="34" y="34" width="{BW - 68}" height="{BH - 68}" rx="92" fill="none" stroke="#ffffff" stroke-opacity="0.18" stroke-width="6"/>
 </g>"""
     return svg(BW, BH, body, "flintdns: DNS, struck from trust")
 
@@ -561,9 +644,25 @@ def render_png(svg_path: Path, png_path: Path, scale: float, browser: str) -> No
         html.unlink(missing_ok=True)
 
 
+def compress(png: Path) -> None:
+    """Shrink a PNG in place: pngquant to a 256-colour palette, then optipng.
+
+    The banner's gradients, glow and halftone make a large true-colour PNG; quantized
+    it is a fraction of the size and looks the same. Each tool is skipped if missing.
+    """
+    if shutil.which("pngquant"):
+        subprocess.run(
+            ["pngquant", "--force", "--skip-if-larger", "--strip", "--quality=75-95", "--speed=1",
+             "--output", str(png), str(png)],
+            check=False,
+        )
+    if shutil.which("optipng"):
+        subprocess.run(["optipng", "-quiet", "-o5", "-strip", "all", str(png)], check=False)
+
+
 def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
-    ap.add_argument("--latin", required=True, help="M PLUS Rounded 1c ExtraBold TTF")
+    ap.add_argument("--latin", required=True, help="Fredoka Bold TTF (static)")
     ap.add_argument("--kana", required=True, help="M PLUS Rounded 1c Black TTF")
     ap.add_argument("--out", default="assets/brand")
     ap.add_argument("--png", action="store_true", help="also render PNGs")
@@ -586,6 +685,7 @@ def main() -> None:
     if args.png:
         for name, scale in (("logo", 2), ("mark", 2), ("banner", 1)):
             render_png(out / f"{name}.svg", out / f"{name}.png", scale, args.browser)
+        compress(out / "banner.png")
     print("wrote", ", ".join(sorted(p.name for p in out.iterdir())))
 
 

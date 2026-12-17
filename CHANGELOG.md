@@ -20,8 +20,10 @@ All notable changes to this project are documented here. The format follows
 - Aggressive use of validated NSEC/NSEC3 records (RFC 8198, `recursion.aggressive_nsec`).
 - Query coalescing: concurrent identical questions share one resolution.
 - Prometheus metrics at `/metrics` and a `/health` probe (`server.metrics_listen`).
+- Fuzz targets (`fuzz/`) for the message parser, zone file parser, names and the request handler, with a smoke run in CI.
 
 ### Fixed
+- NSEC and NSEC3 type bitmaps whose windows are repeated or out of order are rejected as malformed (RFC 4034 section 4.1.2). Found by fuzzing.
 - The validator now checks the "no closer match" proof for wildcard-expanded answers and wildcard NODATA responses, and accepts CNAMEs synthesized from a validated DNAME.
 - Authoritative NODATA answers for DS at an NSEC3 opt-out delegation include the closest-encloser proof.
 

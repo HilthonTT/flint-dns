@@ -357,12 +357,18 @@ pub fn encode_rrsig_header(sig: &Rrsig, w: &mut Writer) -> Result<()> {
 pub fn decode_type_bitmap(data: &[u8]) -> Result<Vec<RecordType>> {
     let mut types = Vec::new();
     let mut i = 0;
+    let mut previous: Option<u16> = None;
     while i < data.len() {
         let window = *data.get(i).ok_or(Error::EndOfBuffer)? as u16;
         let len = *data.get(i + 1).ok_or(Error::EndOfBuffer)? as usize;
         if len == 0 || len > 32 {
             return Err(Error::malformed("bad type bitmap window length"));
         }
+        // RFC 4034 section 4.1.2: windows appear once, in increasing order.
+        if previous.is_some_and(|p| window <= p) {
+            return Err(Error::malformed("type bitmap windows out of order"));
+        }
+        previous = Some(window);
         let bits = data.get(i + 2..i + 2 + len).ok_or(Error::EndOfBuffer)?;
         for (byte_idx, &byte) in bits.iter().enumerate() {
             for bit in 0..8 {
@@ -529,6 +535,18 @@ mod tests {
         // RFC 4034 section 4.3 example prefix: window 0, length 6.
         assert_eq!(&encoded[..2], &[0, 6]);
         assert_eq!(decode_type_bitmap(&encoded).unwrap(), types);
+    }
+
+    #[test]
+    fn type_bitmap_windows_must_increase() {
+        // Window 1 (type 256) before window 0 (type A): found by fuzzing.
+        // Re-encoding would reorder them and break the RRSIG over the NSEC.
+        assert!(decode_type_bitmap(&[1, 1, 0x80, 0, 1, 0x40]).is_err());
+        assert!(
+            decode_type_bitmap(&[0, 1, 0x40, 0, 1, 0x20]).is_err(),
+            "repeated window"
+        );
+        assert!(decode_type_bitmap(&[0, 1, 0x40, 1, 1, 0x80]).is_ok());
     }
 
     #[test]

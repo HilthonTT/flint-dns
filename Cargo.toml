@@ -2,6 +2,7 @@
 resolver = "3"
 members = ["bin", "crates/*"]
 default-members = ["bin", "crates/*"]
+exclude = ["fuzz"]
 
 [workspace.package]
 version = "0.2.0"

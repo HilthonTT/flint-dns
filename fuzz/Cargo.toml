@@ -1,0 +1,50 @@
+[package]
+name = "flintdns-fuzz"
+version = "0.0.0"
+edition = "2024"
+publish = false
+license = "MIT"
+
+[package.metadata]
+cargo-fuzz = true
+
+[dependencies]
+libfuzzer-sys = "0.4"
+flintdns-proto = { path = "../crates/proto" }
+flintdns-server = { path = "../crates/server" }
+tokio = { version = "1", features = ["rt"] }
+
+# Kept out of the main workspace: it needs nightly and cargo-fuzz.
+[workspace]
+members = ["."]
+
+[profile.release]
+debug = 1
+
+[[bin]]
+name = "message"
+path = "fuzz_targets/message.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "zonefile"
+path = "fuzz_targets/zonefile.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "name"
+path = "fuzz_targets/name.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "handler"
+path = "fuzz_targets/handler.rs"
+test = false
+doc = false
+bench = false

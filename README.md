@@ -134,6 +134,7 @@ crates/resolver/  cache, aggressive NSEC cache, upstream client, iterative recur
                   chain-of-trust validator
 crates/server/    authoritative zones, request handler, ACLs, RRL, transports (UDP, TCP,
                   DoT, DoH, DoQ), zone transfers, online signing, metrics
+fuzz/             cargo-fuzz targets (outside the workspace; needs nightly)
 config/           example configuration and zone
 contrib/          systemd unit
 ```
@@ -147,6 +148,13 @@ cargo test --workspace                                         # unit + integrat
 cargo test -p flintdns-resolver --test live -- --ignored       # against the real internet
 cargo clippy --workspace --all-targets -- -D warnings
 cargo fmt --all
+```
+
+Fuzz targets for the message parser, zone file parser, names and the request handler live in [`fuzz/`](fuzz). They need nightly Rust and [cargo-fuzz](https://github.com/rust-fuzz/cargo-fuzz):
+
+```sh
+fuzz/seed.sh                                                   # seed the corpora
+cargo +nightly fuzz run message                                # or zonefile, name, handler
 ```
 
 The integration test in [`crates/server/tests/hierarchy.rs`](crates/server/tests/hierarchy.rs) runs a private signed DNS tree (root, TLD and zones) on loopback addresses. It checks validation, broken and stripped signatures, insecure delegations, and a malicious server attempting cache poisoning. It needs Linux, which routes all of `127.0.0.0/8` to loopback.

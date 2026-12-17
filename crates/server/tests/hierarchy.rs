@@ -184,9 +184,12 @@ async fn serve_proof_stripper(addr: SocketAddr, upstream: SocketAddr) {
             let Ok(query) = Message::from_bytes(&buf[..len]) else {
                 continue;
             };
-            let Ok(mut resp) =
-                imperialdns_resolver::client::udp_exchange(upstream, &query, Duration::from_secs(1))
-                    .await
+            let Ok(mut resp) = imperialdns_resolver::client::udp_exchange(
+                upstream,
+                &query,
+                Duration::from_secs(1),
+            )
+            .await
             else {
                 continue;
             };

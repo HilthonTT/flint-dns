@@ -8,12 +8,12 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use bytes::Bytes;
-use imperialdns_proto::Rcode;
-use imperialdns_proto::dnssec::Security;
 use http_body_util::Full;
 use hyper::body::Incoming;
 use hyper::header::CONTENT_TYPE;
 use hyper::{Method, Request, Response, StatusCode};
+use imperialdns_proto::Rcode;
+use imperialdns_proto::dnssec::Security;
 use tokio::net::TcpListener;
 
 use crate::handler::{Handler, Transport};

@@ -12,11 +12,11 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use bytes::Bytes;
-use imperialdns_proto::message::MAX_MESSAGE_LEN;
-use imperialdns_proto::{Error, Message, Result};
 use http_body_util::{BodyExt, Full, Limited};
 use hyper::client::conn::http2::SendRequest;
 use hyper_util::rt::{TokioExecutor, TokioIo};
+use imperialdns_proto::message::MAX_MESSAGE_LEN;
+use imperialdns_proto::{Error, Message, Result};
 use rustls::ClientConfig;
 use rustls_pki_types::{CertificateDer, ServerName};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};

@@ -98,14 +98,23 @@ async fn metrics_endpoint_counts_queries() {
         head.to_lowercase()
             .contains("content-type: text/plain; version=0.0.4")
     );
-    assert_eq!(value(&body, "imperialdns_queries_total{transport=\"udp\"}"), 6);
-    assert_eq!(value(&body, "imperialdns_queries_total{transport=\"tcp\"}"), 3);
+    assert_eq!(
+        value(&body, "imperialdns_queries_total{transport=\"udp\"}"),
+        6
+    );
+    assert_eq!(
+        value(&body, "imperialdns_queries_total{transport=\"tcp\"}"),
+        3
+    );
     assert_eq!(
         value(&body, "imperialdns_responses_total{rcode=\"NXDOMAIN\"}"),
         1
     );
     assert_eq!(
-        value(&body, "imperialdns_zone_transfers_total{result=\"refused\"}"),
+        value(
+            &body,
+            "imperialdns_zone_transfers_total{result=\"refused\"}"
+        ),
         1
     );
     assert!(value(&body, "imperialdns_rate_limited_total{action=\"drop\"}") >= 3);

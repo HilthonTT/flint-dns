@@ -6,7 +6,9 @@ use std::time::Duration;
 
 use imperialdns_proto::dnssec::sign::Denial;
 use imperialdns_resolver::{CacheConfig, ROOT_HINTS, ResolverConfig, Upstream};
-use imperialdns_server::{Acl, RateLimitConfig, ServerConfig, SigningConfig, ZoneConfig, ZoneSource};
+use imperialdns_server::{
+    Acl, RateLimitConfig, ServerConfig, SigningConfig, ZoneConfig, ZoneSource,
+};
 use rustls_pki_types::CertificateDer;
 use rustls_pki_types::pem::PemObject;
 use serde::Deserialize;

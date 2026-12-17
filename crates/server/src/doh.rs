@@ -7,12 +7,12 @@ use std::sync::Arc;
 
 use bytes::Bytes;
 use data_encoding::{BASE64URL, BASE64URL_NOPAD};
-use imperialdns_proto::Message;
-use imperialdns_proto::message::MAX_MESSAGE_LEN;
 use http_body_util::{BodyExt, Full, Limited};
 use hyper::body::Incoming;
 use hyper::header::{CACHE_CONTROL, CONTENT_TYPE};
 use hyper::{Method, Request, Response, StatusCode};
+use imperialdns_proto::Message;
+use imperialdns_proto::message::MAX_MESSAGE_LEN;
 
 use crate::handler::{Handler, Transport};
 

@@ -31,6 +31,39 @@ pub fn key_paths(dir: &Path, origin: &str) -> (PathBuf, PathBuf) {
     )
 }
 
+/// Path of the file remembering the last SOA serial served for a signed
+/// zone. Online signing raises the serial in memory only, so without it a
+/// restart would fall back to the zone file's (lower) serial and secondaries
+/// would ignore every change until that serial caught up.
+pub fn serial_path(dir: &Path, origin: &str) -> PathBuf {
+    let stem = if origin.is_empty() { "root" } else { origin };
+    dir.join(format!("{stem}.serial"))
+}
+
+/// The last serial recorded by [`save_serial`], if any.
+pub fn load_serial(dir: &Path, origin: &str) -> Option<u32> {
+    std::fs::read_to_string(serial_path(dir, origin))
+        .ok()?
+        .trim()
+        .parse()
+        .ok()
+}
+
+/// Records the serial being served; failures are logged, not fatal.
+pub fn save_serial(dir: &Path, origin: &str, serial: u32) {
+    let path = serial_path(dir, origin);
+    let tmp = path.with_file_name(format!(
+        "{}.tmp",
+        path.file_name().unwrap_or_default().to_string_lossy()
+    ));
+    let result = std::fs::create_dir_all(dir)
+        .and_then(|()| std::fs::write(&tmp, format!("{serial}\n")))
+        .and_then(|()| std::fs::rename(&tmp, &path));
+    if let Err(e) = result {
+        tracing::warn!(path = %path.display(), error = %e, "cannot record zone serial");
+    }
+}
+
 /// Reads a base64 PKCS#8 key, or generates one (written with mode 0600).
 pub fn load_or_create_key(path: &Path, ksk: bool) -> Result<SigningKey, String> {
     if path.exists() {
@@ -105,6 +138,9 @@ pub fn content_view(records: &[Record]) -> Vec<String> {
         })
         .collect();
     view.sort();
+    // Zone::new drops duplicate records, so a file listing one twice must
+    // still compare equal to the zone built from it.
+    view.dedup();
     view
 }
 
@@ -160,4 +196,26 @@ pub fn resign_after(records: &[Record], validity: Duration) -> Duration {
     let half = validity.as_secs() / 2;
     let due = (expiration as u64).saturating_sub(half);
     Duration::from_secs(due.saturating_sub(now() as u64))
+}
+
+#[cfg(test)]
+mod serial_tests {
+    use super::*;
+
+    #[test]
+    fn serial_survives_a_restart() {
+        let dir = tempfile::tempdir().unwrap();
+        assert_eq!(load_serial(dir.path(), "example.test"), None);
+        save_serial(dir.path(), "example.test", 10);
+        assert_eq!(load_serial(dir.path(), "example.test"), Some(10));
+    }
+
+    #[test]
+    fn duplicate_records_do_not_change_the_content_view() {
+        let rec = Record::new("www.t", 60, RData::A("192.0.2.10".parse().unwrap()));
+        assert_eq!(
+            content_view(&[rec.clone(), rec.clone()]),
+            content_view(&[rec])
+        );
+    }
 }

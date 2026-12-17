@@ -74,10 +74,18 @@ impl ZoneConfig {
             {
                 return Ok(None);
             }
-            let min_serial = current.map(|z| z.serial().wrapping_add(1));
+            // Stay above the serial served before, including before a
+            // restart: the file's own serial may be far behind it.
+            let min_serial = match current {
+                Some(z) => Some(z.serial().wrapping_add(1)),
+                None => {
+                    signing::load_serial(&signing.keys, &self.origin).map(|s| s.wrapping_add(1))
+                }
+            };
             let signed = signing::sign(&self.origin, unsigned, signing, min_serial)
                 .map_err(|e| format!("{}: {e}", file.display()))?;
             let zone = Zone::new(&self.origin, signed)?;
+            signing::save_serial(&signing.keys, &self.origin, zone.serial());
             return Ok(Some(zone.with_transfer_acl(self.allow_transfer.clone())));
         }
         self.load()
@@ -204,13 +212,15 @@ impl ZoneManager {
             };
             // Wake at least hourly so clock jumps and reloads are noticed.
             tokio::time::sleep(wait.min(Duration::from_secs(3600))).await;
+            let _guard = self.reload_lock.lock().expect("reload lock");
+            // Read the zone under the lock: a reload may have just replaced
+            // it (with fresh signatures and a higher serial).
             let Some(current) = self.handler.zones().get(&config.origin).cloned() else {
                 continue;
             };
             if !signing::resign_after(&current.records(), signing.validity).is_zero() {
                 continue;
             }
-            let _guard = self.reload_lock.lock().expect("reload lock");
             let ZoneSource::Primary { file, .. } = &config.source else {
                 return;
             };
@@ -227,6 +237,7 @@ impl ZoneManager {
             match result {
                 Ok(zone) => {
                     let zone = Arc::new(zone.with_transfer_acl(config.allow_transfer.clone()));
+                    signing::save_serial(&signing.keys, &config.origin, zone.serial());
                     tracing::info!(zone = %name::fqdn(&config.origin), serial = zone.serial(), "zone re-signed");
                     self.handler.metrics().zone_signed();
                     self.handler.put_zone(zone.clone());
@@ -349,7 +360,11 @@ pub fn save_zone(path: &std::path::Path, records: &[Record]) -> std::io::Result<
         zonefile::parse(&text, &first.name, "saved zone")
             .map_err(|e| std::io::Error::other(e.to_string()))?;
     }
-    let tmp = path.with_extension("tmp");
+    // Append to the whole file name: with_extension would map both
+    // "example.com" and "example.net" to "example.tmp".
+    let mut tmp = path.as_os_str().to_owned();
+    tmp.push(".tmp");
+    let tmp = std::path::PathBuf::from(tmp);
     std::fs::write(&tmp, text)?;
     std::fs::rename(&tmp, path)
 }

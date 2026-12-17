@@ -102,10 +102,13 @@ impl Handler {
         primaries: Vec<IpAddr>,
         wake: Arc<tokio::sync::Notify>,
     ) {
-        self.secondaries
-            .write()
-            .expect("secondaries lock")
-            .insert(origin.to_string(), Secondary { primaries, wake });
+        self.secondaries.write().expect("secondaries lock").insert(
+            origin.to_string(),
+            Secondary {
+                primaries: primaries.iter().map(|p| p.to_canonical()).collect(),
+                wake,
+            },
+        );
     }
 
     pub fn metrics(&self) -> &Metrics {
@@ -215,7 +218,8 @@ impl Handler {
         };
         let secondaries = self.secondaries.read().expect("secondaries lock");
         match secondaries.get(&q.name) {
-            Some(s) if s.primaries.contains(&client) => {
+            // Peers on a dual-stack socket show up as IPv4-mapped addresses.
+            Some(s) if s.primaries.contains(&client.to_canonical()) => {
                 tracing::info!(%client, zone = %name::fqdn(&q.name), "NOTIFY received");
                 self.metrics.notify();
                 s.wake.notify_one();

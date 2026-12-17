@@ -20,7 +20,17 @@ pub fn parse_timestamp(s: &str) -> Option<u32> {
         let n = |a: usize, b: usize| s[a..b].parse::<i64>().ok();
         let (y, mo, d) = (n(0, 4)?, n(4, 6)?, n(6, 8)?);
         let (h, mi, se) = (n(8, 10)?, n(10, 12)?, n(12, 14)?);
-        if !(1..=12).contains(&mo) || !(1..=31).contains(&d) || h > 23 || mi > 59 || se > 60 {
+        if !(1..=12).contains(&mo) || h > 23 || mi > 59 || se > 60 {
+            return None;
+        }
+        let leap = (y % 4 == 0 && y % 100 != 0) || y % 400 == 0;
+        let month_days = match mo {
+            2 if leap => 29,
+            2 => 28,
+            4 | 6 | 9 | 11 => 30,
+            _ => 31,
+        };
+        if !(1..=month_days).contains(&d) {
             return None;
         }
         let secs = days_from_civil(y, mo, d) * 86_400 + h * 3600 + mi * 60 + se;
@@ -71,6 +81,9 @@ mod tests {
         assert_eq!(format_timestamp(1_704_067_200), "20240101000000");
         assert_eq!(parse_timestamp("12345"), Some(12345));
         assert_eq!(parse_timestamp("20241301000000"), None);
+        assert_eq!(parse_timestamp("20240231000000"), None);
+        assert_eq!(parse_timestamp("20230229000000"), None);
+        assert!(parse_timestamp("20240229000000").is_some());
     }
 
     #[test]

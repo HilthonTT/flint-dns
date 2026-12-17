@@ -320,9 +320,13 @@ impl RData {
                 w.write_u8(n.hash_algorithm)?;
                 w.write_u8(n.flags)?;
                 w.write_u16(n.iterations)?;
-                w.write_u8(n.salt.len() as u8)?;
+                let salt_len = u8::try_from(n.salt.len())
+                    .map_err(|_| Error::malformed("NSEC3 salt longer than 255 bytes"))?;
+                let hash_len = u8::try_from(n.next_hashed.len())
+                    .map_err(|_| Error::malformed("NSEC3 hash longer than 255 bytes"))?;
+                w.write_u8(salt_len)?;
                 w.write_bytes(&n.salt)?;
-                w.write_u8(n.next_hashed.len() as u8)?;
+                w.write_u8(hash_len)?;
                 w.write_bytes(&n.next_hashed)?;
                 w.write_bytes(&encode_type_bitmap(&n.types))
             }
@@ -443,6 +447,10 @@ impl fmt::Display for RData {
                 s.minimum
             ),
             RData::TXT(strings) => {
+                if strings.is_empty() {
+                    // Zero-length rdata from the wire; print it so it parses back.
+                    return f.write_str("\"\"");
+                }
                 let parts: Vec<String> = strings.iter().map(|s| fmt_char_string(s)).collect();
                 write!(f, "{}", parts.join(" "))
             }

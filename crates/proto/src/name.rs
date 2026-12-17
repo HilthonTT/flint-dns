@@ -89,7 +89,10 @@ pub fn from_labels<L: AsRef<[u8]>>(labels: &[L]) -> String {
         for &b in label.as_ref() {
             let b = b.to_ascii_lowercase();
             match b {
-                b'.' | b'\\' => {
+                // Besides the label separator and the escape character, also
+                // escape what the zone-file syntax gives a meaning to, so a
+                // printed name always parses back (e.g. when saving AXFR data).
+                b'.' | b'\\' | b';' | b'"' | b'(' | b')' | b'$' | b'@' => {
                     out.push('\\');
                     out.push(b as char);
                 }

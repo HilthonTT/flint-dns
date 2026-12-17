@@ -93,6 +93,13 @@ pub fn parse(text: &str, origin: &str, file: &str) -> Result<Vec<Record>> {
                     _ => 4,
                 };
                 tokens.next();
+            } else if let Some(c) = upper
+                .strip_prefix("CLASS")
+                .and_then(|n| n.parse::<u16>().ok())
+            {
+                // RFC 3597 generic class syntax, as `Record`'s Display prints it.
+                class = c;
+                tokens.next();
             } else if ttl.is_none()
                 && let Some(t) = parse_ttl(&tok.text)
             {
@@ -160,30 +167,21 @@ fn tokenize(text: &str) -> std::result::Result<Vec<Line>, (usize, String)> {
                     i += 1;
                 }
                 b'"' => {
-                    let mut s = String::new();
                     i += 1;
-                    loop {
+                    let start = i;
+                    // Escapes are kept as written (decoded later); slicing at
+                    // the ASCII quotes keeps multi-byte UTF-8 text intact.
+                    let end = loop {
                         match bytes.get(i) {
                             None => return Err((number, "unterminated string".into())),
-                            Some(b'"') => {
-                                i += 1;
-                                break;
-                            }
-                            Some(b'\\') => {
-                                s.push('\\');
-                                if let Some(&c) = bytes.get(i + 1) {
-                                    s.push(c as char);
-                                }
-                                i += 2;
-                            }
-                            Some(&c) => {
-                                s.push(c as char);
-                                i += 1;
-                            }
+                            Some(b'"') => break i,
+                            Some(b'\\') => i += 2,
+                            Some(_) => i += 1,
                         }
-                    }
+                    };
+                    i = end + 1;
                     line.tokens.push(Token {
-                        text: s,
+                        text: raw[start..end].to_string(),
                         quoted: true,
                     });
                 }
@@ -218,7 +216,11 @@ pub fn resolve_name(token: &str, origin: &str) -> Result<String> {
     if token == "@" {
         return Ok(origin.to_string());
     }
-    let absolute = token.ends_with('.') && !token.ends_with("\\.");
+    // The trailing dot is a separator (not an escaped dot) when it is
+    // preceded by an even number of backslashes.
+    let absolute = token
+        .strip_suffix('.')
+        .is_some_and(|rest| rest.bytes().rev().take_while(|b| *b == b'\\').count() % 2 == 0);
     if absolute || origin.is_empty() {
         name::normalize(token)
     } else {
@@ -238,7 +240,7 @@ pub fn parse_ttl(s: &str) -> Option<u32> {
     let mut num: Option<u64> = None;
     for c in s.chars() {
         if let Some(d) = c.to_digit(10) {
-            num = Some(num.unwrap_or(0) * 10 + d as u64);
+            num = Some(num.unwrap_or(0).checked_mul(10)?.checked_add(d as u64)?);
             continue;
         }
         let mult = match c.to_ascii_lowercase() {
@@ -249,7 +251,7 @@ pub fn parse_ttl(s: &str) -> Option<u32> {
             'w' => 604_800,
             _ => return None,
         };
-        total += num.take()? * mult;
+        total = total.checked_add(num.take()?.checked_mul(mult)?)?;
     }
     if num.is_some() {
         return None;
@@ -257,7 +259,22 @@ pub fn parse_ttl(s: &str) -> Option<u32> {
     u32::try_from(total).ok().filter(|v| *v <= i32::MAX as u32)
 }
 
+/// Parses an unsigned field into its exact width, rejecting out-of-range values
+/// instead of silently truncating them.
+fn num<T: FromStr>(s: &str, what: &str) -> std::result::Result<T, String> {
+    s.parse::<T>().map_err(|_| format!("bad {what}: {s:?}"))
+}
+
 fn decode_char_string(s: &str) -> std::result::Result<Vec<u8>, String> {
+    let out = decode_escaped(s)?;
+    if out.len() > 255 {
+        return Err("character string longer than 255 bytes".into());
+    }
+    Ok(out)
+}
+
+/// Decodes `\c` and `\DDD` escapes, with no length limit.
+fn decode_escaped(s: &str) -> std::result::Result<Vec<u8>, String> {
     let bytes = s.as_bytes();
     let mut out = Vec::new();
     let mut i = 0;
@@ -278,9 +295,6 @@ fn decode_char_string(s: &str) -> std::result::Result<Vec<u8>, String> {
             out.push(bytes[i]);
             i += 1;
         }
-    }
-    if out.len() > 255 {
-        return Err("character string longer than 255 bytes".into());
     }
     Ok(out)
 }
@@ -313,9 +327,6 @@ fn parse_rdata(
             .map(|t| t.text.as_str())
             .ok_or_else(|| format!("missing {what} in {rtype} record"))
     };
-    let num = |s: &str, what: &str| -> std::result::Result<u64, String> {
-        s.parse::<u64>().map_err(|_| format!("bad {what}: {s:?}"))
-    };
     let host = |s: &str| resolve_name(s, origin).map_err(|e| e.to_string());
 
     let rdata = match rtype {
@@ -328,7 +339,7 @@ fn parse_rdata(
         RecordType::PTR => RData::PTR(host(next("name")?)?),
         RecordType::DNAME => RData::DNAME(host(next("name")?)?),
         RecordType::MX => RData::MX {
-            preference: num(next("preference")?, "preference")? as u16,
+            preference: num::<u16>(next("preference")?, "preference")?,
             exchange: host(next("exchange")?)?,
         },
         RecordType::SOA => {
@@ -341,7 +352,7 @@ fn parse_rdata(
             {
                 let tok = next(label)?;
                 vals[i] = if i == 0 {
-                    num(tok, label)? as u32
+                    num::<u32>(tok, label)?
                 } else {
                     parse_ttl(tok).ok_or_else(|| format!("bad {label}: {tok:?}"))?
                 };
@@ -367,37 +378,37 @@ fn parse_rdata(
             return Ok(RData::TXT(strings));
         }
         RecordType::SRV => RData::SRV {
-            priority: num(next("priority")?, "priority")? as u16,
-            weight: num(next("weight")?, "weight")? as u16,
-            port: num(next("port")?, "port")? as u16,
+            priority: num::<u16>(next("priority")?, "priority")?,
+            weight: num::<u16>(next("weight")?, "weight")?,
+            port: num::<u16>(next("port")?, "port")?,
             target: host(next("target")?)?,
         },
         RecordType::DS | RecordType::CDS => {
             let ds = Ds {
-                key_tag: num(next("key tag")?, "key tag")? as u16,
-                algorithm: num(next("algorithm")?, "algorithm")? as u8,
-                digest_type: num(next("digest type")?, "digest type")? as u8,
+                key_tag: num::<u16>(next("key tag")?, "key tag")?,
+                algorithm: num::<u8>(next("algorithm")?, "algorithm")?,
+                digest_type: num::<u8>(next("digest type")?, "digest type")?,
                 digest: decode_rest_hex(&mut it)?,
             };
             return Ok(retype(rtype, RData::DS(ds)));
         }
         RecordType::DNSKEY | RecordType::CDNSKEY => {
             let key = Dnskey {
-                flags: num(next("flags")?, "flags")? as u16,
-                protocol: num(next("protocol")?, "protocol")? as u8,
-                algorithm: num(next("algorithm")?, "algorithm")? as u8,
+                flags: num::<u16>(next("flags")?, "flags")?,
+                protocol: num::<u8>(next("protocol")?, "protocol")?,
+                algorithm: num::<u8>(next("algorithm")?, "algorithm")?,
                 public_key: decode_rest_base64(&mut it)?,
             };
             return Ok(retype(rtype, RData::DNSKEY(key)));
         }
         RecordType::RRSIG => {
             let type_covered = RecordType::from_str(next("type covered")?)?;
-            let algorithm = num(next("algorithm")?, "algorithm")? as u8;
-            let labels = num(next("labels")?, "labels")? as u8;
-            let original_ttl = num(next("original ttl")?, "original ttl")? as u32;
+            let algorithm = num::<u8>(next("algorithm")?, "algorithm")?;
+            let labels = num::<u8>(next("labels")?, "labels")?;
+            let original_ttl = num::<u32>(next("original ttl")?, "original ttl")?;
             let expiration = parse_timestamp(next("expiration")?).ok_or("bad expiration")?;
             let inception = parse_timestamp(next("inception")?).ok_or("bad inception")?;
-            let key_tag = num(next("key tag")?, "key tag")? as u16;
+            let key_tag = num::<u16>(next("key tag")?, "key tag")?;
             let signer_name = host(next("signer")?)?;
             RData::RRSIG(Rrsig {
                 type_covered,
@@ -419,14 +430,17 @@ fn parse_rdata(
             }
         }
         RecordType::NSEC3 => {
-            let hash_algorithm = num(next("hash algorithm")?, "hash algorithm")? as u8;
-            let flags = num(next("flags")?, "flags")? as u8;
-            let iterations = num(next("iterations")?, "iterations")? as u16;
+            let hash_algorithm = num::<u8>(next("hash algorithm")?, "hash algorithm")?;
+            let flags = num::<u8>(next("flags")?, "flags")?;
+            let iterations = num::<u16>(next("iterations")?, "iterations")?;
             let salt = parse_salt(next("salt")?)?;
             let next_tok = next("next hashed owner")?.to_ascii_uppercase();
             let next_hashed = BASE32HEX_NOPAD
                 .decode(next_tok.as_bytes())
                 .map_err(|e| format!("bad next hashed owner: {e}"))?;
+            if next_hashed.is_empty() || next_hashed.len() > 255 {
+                return Err("next hashed owner must be 1 to 255 bytes".into());
+            }
             RData::NSEC3(Nsec3 {
                 hash_algorithm,
                 flags,
@@ -438,9 +452,9 @@ fn parse_rdata(
         }
         RecordType::NSEC3PARAM => {
             let mut w = Writer::uncompressed();
-            let alg = num(next("hash algorithm")?, "hash algorithm")? as u8;
-            let flags = num(next("flags")?, "flags")? as u8;
-            let iterations = num(next("iterations")?, "iterations")? as u16;
+            let alg = num::<u8>(next("hash algorithm")?, "hash algorithm")?;
+            let flags = num::<u8>(next("flags")?, "flags")?;
+            let iterations = num::<u16>(next("iterations")?, "iterations")?;
             let salt = parse_salt(next("salt")?)?;
             let mut encode = || -> crate::error::Result<()> {
                 w.write_u8(alg)?;
@@ -456,10 +470,16 @@ fn parse_rdata(
             }
         }
         RecordType::CAA => {
-            let flags = num(next("flags")?, "flags")? as u8;
+            let flags = num::<u8>(next("flags")?, "flags")?;
             let tag = next("tag")?.to_string();
-            let value = decode_char_string(next("value")?)?;
-            let mut data = vec![flags, tag.len() as u8];
+            // CAA values are not character-strings (RFC 8659 section 4.1.1):
+            // they run to the end of the rdata and may exceed 255 bytes.
+            let value = decode_escaped(next("value")?)?;
+            let tag_len = u8::try_from(tag.len())
+                .ok()
+                .filter(|l| *l > 0)
+                .ok_or("CAA tag must be 1 to 255 bytes")?;
+            let mut data = vec![flags, tag_len];
             data.extend_from_slice(tag.as_bytes());
             data.extend_from_slice(&value);
             RData::Unknown {
@@ -517,12 +537,15 @@ fn parse_types<'a>(
 
 fn parse_salt(s: &str) -> std::result::Result<Vec<u8>, String> {
     if s == "-" {
-        Ok(Vec::new())
-    } else {
-        HEXUPPER_PERMISSIVE
-            .decode(s.as_bytes())
-            .map_err(|e| format!("bad salt: {e}"))
+        return Ok(Vec::new());
     }
+    let salt = HEXUPPER_PERMISSIVE
+        .decode(s.as_bytes())
+        .map_err(|e| format!("bad salt: {e}"))?;
+    if salt.len() > 255 {
+        return Err("salt longer than 255 bytes".into());
+    }
+    Ok(salt)
 }
 
 #[cfg(test)]
@@ -602,6 +625,56 @@ weird   TYPE65280 \# 3 ABCDEF
         assert_eq!(parse_ttl("5"), Some(5));
         assert_eq!(parse_ttl("h"), None);
         assert_eq!(parse_ttl("10x"), None);
+    }
+
+    #[test]
+    fn rejects_out_of_range_numbers_and_overflowing_ttls() {
+        assert_eq!(parse_ttl("99999999999999999999999h"), None);
+        assert_eq!(parse_ttl("4294967296s"), None);
+        assert!(parse("$TTL 60\nx MX 65537 m\n", "t", "f").is_err());
+        assert!(parse("$TTL 60\nx DS 65536 8 2 AB\n", "t", "f").is_err());
+        let soa = "$TTL 60\n@ SOA ns h 4294967297 1 1 1 1\n";
+        assert!(parse(soa, "t", "f").is_err());
+        let salt = "AB".repeat(256);
+        let nsec3 = format!("$TTL 60\nx NSEC3 1 0 0 {salt} 2T7B4G4VSA5SMI47K61MV5BV1A22BOJR A\n");
+        assert!(parse(&nsec3, "t", "f").is_err());
+    }
+
+    #[test]
+    fn quoted_utf8_and_long_caa_values() {
+        let recs = parse("$TTL 60\nx TXT \"é\"\n", "t", "f").unwrap();
+        assert_eq!(recs[0].rdata, RData::TXT(vec!["é".as_bytes().to_vec()]));
+
+        let value = "a".repeat(300);
+        let recs = parse(&format!("$TTL 60\nx CAA 0 issue \"{value}\"\n"), "t", "f").unwrap();
+        assert_eq!(recs[0].rdata.to_canonical().unwrap().len(), 2 + 5 + 300);
+    }
+
+    #[test]
+    fn escaped_backslash_before_final_dot_is_absolute() {
+        assert_eq!(resolve_name(r"a\\.", "org").unwrap(), r"a\\");
+        assert_eq!(resolve_name(r"a\.", "org").unwrap(), r"a\..org");
+    }
+
+    #[test]
+    fn awkward_records_survive_print_and_reparse() {
+        let recs = vec![
+            Record::new("a\\;b.t", 60, RData::A("192.0.2.1".parse().unwrap())),
+            Record::new("\\$x.t", 60, RData::CNAME("q\\\"x.t".into())),
+            Record::new("\\@.t", 60, RData::TXT(vec![])),
+            Record {
+                class: 3,
+                ..Record::new("ch.t", 60, RData::A("192.0.2.2".parse().unwrap()))
+            },
+        ];
+        for rec in recs {
+            let name = name::from_labels(&name::to_labels(&rec.name).unwrap());
+            let rec = Record { name, ..rec };
+            let text = format!("{rec}\n");
+            let again = parse(&text, "", "z").unwrap_or_else(|e| panic!("{text}: {e}"));
+            assert_eq!(again[0].name, rec.name, "{text}");
+            assert_eq!(again[0].class, rec.class, "{text}");
+        }
     }
 
     #[test]

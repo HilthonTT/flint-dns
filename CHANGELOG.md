@@ -22,6 +22,10 @@ All notable changes to this project are documented here. The format follows
 - Prometheus metrics at `/metrics` and a `/health` probe (`server.metrics_listen`).
 - Fuzz targets (`fuzz/`) for the message parser, zone file parser, names and the request handler, with a smoke run in CI.
 
+### Changed
+- The answer cache is split into 16 independently locked shards that each evict their least recently used answer. Previously one lock covered the whole cache, and a full cache sorted every entry while holding it.
+- The delegation and zone-trust caches evict their least recently used entries when full instead of being emptied, so a flood of lookups in random zones can no longer flush them.
+
 ### Fixed
 - NSEC and NSEC3 type bitmaps whose windows are repeated or out of order are rejected as malformed (RFC 4034 section 4.1.2). Found by fuzzing.
 - The validator now checks the "no closer match" proof for wildcard-expanded answers and wildcard NODATA responses, and accepts CNAMEs synthesized from a validated DNAME.

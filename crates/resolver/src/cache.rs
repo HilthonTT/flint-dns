@@ -1,12 +1,21 @@
 //! In-memory answer cache with TTL decay, negative caching (RFC 2308) and
 //! bounded size.
+//!
+//! The cache is split into shards, each behind its own lock and each evicting
+//! its least recently used answer when full, so lookups on different names
+//! don't contend and no insert ever scans the whole cache.
 
-use std::collections::HashMap;
+use std::hash::{BuildHasher, RandomState};
 use std::sync::Mutex;
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
 use flintdns_proto::dnssec::Security;
 use flintdns_proto::{Rcode, Record, RecordType};
+
+use crate::lru::Lru;
+
+/// Upper bound on the number of shards (fewer when the cache is tiny).
+const MAX_SHARDS: usize = 16;
 
 #[derive(Clone, Debug)]
 pub struct CacheConfig {
@@ -48,21 +57,39 @@ struct Entry {
     ttl: u32,
 }
 
+type Shard = Lru<(String, RecordType), Entry>;
+
 pub struct Cache {
     config: CacheConfig,
-    entries: Mutex<HashMap<(String, RecordType), Entry>>,
+    hasher: RandomState,
+    shards: Box<[Mutex<Shard>]>,
 }
 
 impl Cache {
     pub fn new(config: CacheConfig) -> Cache {
+        let max = config.max_entries.max(1);
+        let count = max.min(MAX_SHARDS);
+        // Spread the capacity so the shards add up to exactly max_entries.
+        let shards = (0..count)
+            .map(|i| Mutex::new(Lru::new(max / count + usize::from(i < max % count))))
+            .collect();
         Cache {
             config,
-            entries: Mutex::new(HashMap::new()),
+            hasher: RandomState::new(),
+            shards,
         }
     }
 
+    fn shard(&self, name: &str, qtype: RecordType) -> std::sync::MutexGuard<'_, Shard> {
+        let idx = self.hasher.hash_one((name, qtype)) as usize % self.shards.len();
+        self.shards[idx].lock().expect("cache lock")
+    }
+
     pub fn len(&self) -> usize {
-        self.entries.lock().expect("cache lock").len()
+        self.shards
+            .iter()
+            .map(|s| s.lock().expect("cache lock").len())
+            .sum()
     }
 
     pub fn is_empty(&self) -> bool {
@@ -70,18 +97,20 @@ impl Cache {
     }
 
     pub fn clear(&self) {
-        self.entries.lock().expect("cache lock").clear();
+        for shard in self.shards.iter() {
+            shard.lock().expect("cache lock").clear();
+        }
     }
 
     /// Looks up an answer; record TTLs are decremented by the time spent in
     /// the cache.
     pub fn get(&self, name: &str, qtype: RecordType) -> Option<CachedAnswer> {
-        let mut entries = self.entries.lock().expect("cache lock");
+        let mut shard = self.shard(name, qtype);
         let key = (name.to_string(), qtype);
-        let entry = entries.get(&key)?;
+        let entry = shard.get_mut(&key)?;
         let elapsed = entry.stored.elapsed().as_secs() as u32;
         if elapsed >= entry.ttl {
-            entries.remove(&key);
+            shard.remove(&key);
             return None;
         }
         let remaining = entry.ttl - elapsed;
@@ -105,11 +134,7 @@ impl Cache {
         if ttl == 0 {
             return;
         }
-        let mut entries = self.entries.lock().expect("cache lock");
-        if entries.len() >= self.config.max_entries {
-            evict(&mut entries, self.config.max_entries);
-        }
-        entries.insert(
+        self.shard(name, qtype).insert(
             (name.to_string(), qtype),
             Entry {
                 answer,
@@ -144,22 +169,6 @@ impl Cache {
         } else {
             ttl
         })
-    }
-}
-
-/// Drops expired entries, then the soonest-to-expire tenth of the cache.
-fn evict(entries: &mut HashMap<(String, RecordType), Entry>, max: usize) {
-    entries.retain(|_, e| e.stored.elapsed() < Duration::from_secs(e.ttl as u64));
-    if entries.len() < max {
-        return;
-    }
-    let mut expiries: Vec<(Instant, (String, RecordType))> = entries
-        .iter()
-        .map(|(k, e)| (e.stored + Duration::from_secs(e.ttl as u64), k.clone()))
-        .collect();
-    expiries.sort_by_key(|(t, _)| *t);
-    for (_, key) in expiries.into_iter().take(max / 10 + 1) {
-        entries.remove(&key);
     }
 }
 
@@ -251,5 +260,25 @@ mod tests {
             cache.get("n24.test", RecordType::A).is_some(),
             "newest entry kept"
         );
+    }
+
+    #[test]
+    fn keeps_recently_used_answers() {
+        // One shard, so the eviction order is fully determined.
+        let cache = Cache::new(CacheConfig {
+            max_entries: 1,
+            ..CacheConfig::default()
+        });
+        assert_eq!(cache.shards.len(), 1);
+        let cache = Cache::new(CacheConfig {
+            max_entries: 16 * 3,
+            ..CacheConfig::default()
+        });
+        for i in 0..2000 {
+            cache.insert(&format!("n{i}.test"), RecordType::A, positive(300));
+            // A popular name used all the time survives the churn.
+            assert!(cache.get("n0.test", RecordType::A).is_some(), "after {i}");
+        }
+        assert_eq!(cache.len(), 48);
     }
 }

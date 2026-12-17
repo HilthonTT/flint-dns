@@ -15,6 +15,7 @@ use rand::seq::SliceRandom;
 use crate::aggressive::NsecCache;
 use crate::cache::{Cache, CacheConfig, CachedAnswer};
 use crate::client::{self, QueryOptions};
+use crate::lru::Lru;
 use crate::stats::{Counters, Stats};
 use crate::validator::ZoneTrust;
 
@@ -147,8 +148,8 @@ pub struct Resolver {
     counters: Counters,
     /// Resolutions in progress, shared by concurrent identical requests.
     inflight: InFlightMap,
-    delegations: Mutex<HashMap<String, Delegation>>,
-    pub(crate) trust: Mutex<HashMap<String, (ZoneTrust, Instant)>>,
+    delegations: Mutex<Lru<String, Delegation>>,
+    pub(crate) trust: Mutex<Lru<String, (ZoneTrust, Instant)>>,
     pub(crate) anchors: Vec<Ds>,
 }
 
@@ -160,8 +161,8 @@ impl Resolver {
             inflight: Mutex::new(HashMap::new()),
             counters: Counters::default(),
             config,
-            delegations: Mutex::new(HashMap::new()),
-            trust: Mutex::new(HashMap::new()),
+            delegations: Mutex::new(Lru::new(MAX_DELEGATIONS)),
+            trust: Mutex::new(Lru::new(crate::validator::MAX_TRUST_ENTRIES)),
             anchors: anchors::root_anchors(),
         }
     }
@@ -457,12 +458,12 @@ impl Resolver {
     fn closest_delegation(&self, qname: &str) -> (String, Vec<SocketAddr>) {
         let now = Instant::now();
         {
-            let map = self.delegations.lock().expect("delegation lock");
+            let mut map = self.delegations.lock().expect("delegation lock");
             for zone in name::ancestors(qname) {
                 if zone.is_empty() {
                     break;
                 }
-                if let Some(d) = map.get(&zone)
+                if let Some(d) = map.get_mut(&zone)
                     && d.expires > now
                 {
                     return (zone, d.servers.clone());
@@ -481,15 +482,9 @@ impl Resolver {
 
     fn remember_delegation(&self, zone: &str, servers: &[SocketAddr], ttl: u32) {
         let ttl = ttl.clamp(30, self.config.cache.max_ttl.max(30));
-        let mut map = self.delegations.lock().expect("delegation lock");
-        if map.len() >= MAX_DELEGATIONS {
-            let now = Instant::now();
-            map.retain(|_, d| d.expires > now);
-            if map.len() >= MAX_DELEGATIONS {
-                map.clear();
-            }
-        }
-        map.insert(
+        // Bounded: delegations come from upstream data, and a flood of
+        // lookups in random zones must only push out the least used ones.
+        self.delegations.lock().expect("delegation lock").insert(
             zone.to_string(),
             Delegation {
                 servers: servers.to_vec(),

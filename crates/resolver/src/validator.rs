@@ -23,7 +23,7 @@ const INSECURE_TTL: Duration = Duration::from_secs(3600);
 const BOGUS_TTL: Duration = Duration::from_secs(60);
 const FAILURE_TTL: Duration = Duration::from_secs(10);
 /// Upper bound on cached zone-trust entries.
-const MAX_TRUST_ENTRIES: usize = 10_000;
+pub(crate) const MAX_TRUST_ENTRIES: usize = 10_000;
 
 /// Distinct (owner, type) pairs of non-RRSIG records, in order.
 fn rrsets(records: &[Record]) -> Vec<(String, RecordType)> {
@@ -338,24 +338,19 @@ impl Resolver {
     }
 
     pub(crate) async fn zone_trust(&self, zone: &str, depth: u32, ctx: &mut Ctx) -> ZoneTrust {
-        if let Some((trust, expires)) = self.trust.lock().expect("trust lock").get(zone)
+        if let Some((trust, expires)) = self.trust.lock().expect("trust lock").get_mut(zone)
             && *expires > Instant::now()
         {
             return trust.clone();
         }
         let (trust, ttl) = self.compute_trust(zone, depth, ctx).await;
         tracing::debug!(zone = %name::fqdn(zone), trust = ?std::mem::discriminant(&trust), "zone trust");
-        let mut map = self.trust.lock().expect("trust lock");
         // Zone names come from upstream data (signer names, SOA owners), so
-        // bound the map the same way as the delegation cache.
-        if map.len() >= MAX_TRUST_ENTRIES && !map.contains_key(zone) {
-            let now = Instant::now();
-            map.retain(|_, (_, expires)| *expires > now);
-            if map.len() >= MAX_TRUST_ENTRIES {
-                map.clear();
-            }
-        }
-        map.insert(zone.to_string(), (trust.clone(), Instant::now() + ttl));
+        // the map is bounded like the delegation cache.
+        self.trust
+            .lock()
+            .expect("trust lock")
+            .insert(zone.to_string(), (trust.clone(), Instant::now() + ttl));
         trust
     }
 

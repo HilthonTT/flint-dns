@@ -21,7 +21,7 @@ Everything about bytes and records, with no I/O:
 - `client`: one upstream exchange. Random ID and source port, a connected UDP socket, reply/question matching, TCP on truncation.
 - `recursor`: `Resolver::resolve` checks the cache, then either asks forwarders or walks down from the closest known delegation. Every response is **scrubbed** to the bailiwick of the zone whose servers sent it before anything is used. Referrals must point strictly downward towards the query name. CNAME chains that leave a zone are re-resolved from scratch.
 - `validator`: for each RRset, finds the signer's zone and its trusted keys. A zone's keys are trusted when its DNSKEY RRset is signed by a key matching the parent's validated DS set (or a root anchor). A zone is *insecure* only when the parent proves, with signed NSEC/NSEC3, that the delegation exists and has no DS. Zone trust is memoized with a TTL. Wildcard-expanded RRsets (fewer RRSIG labels than owner labels) also need a denial proving no closer match exists. CNAMEs that a validated DNAME accounts for are accepted unsigned.
-- `cache`: whole answers keyed by `(name, type)`, with TTL decay and bounds.
+- `cache`: whole answers keyed by `(name, type)`, with TTL decay. Split into shards with their own locks, each a bounded LRU (`lru`). The delegation and zone-trust caches use the same LRU.
 - `aggressive`: validated NSEC/NSEC3 records from secure negative answers, per zone in canonical order, used to answer later NXDOMAIN/NODATA questions without asking upstream (RFC 8198).
 - Concurrent `resolve` calls for the same `(name, type)` share one in-flight resolution. If the leading request is cancelled, a waiting one takes over.
 

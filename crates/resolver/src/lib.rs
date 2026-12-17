@@ -7,6 +7,7 @@
 mod aggressive;
 pub mod cache;
 pub mod client;
+mod lru;
 mod recursor;
 mod stats;
 mod validator;

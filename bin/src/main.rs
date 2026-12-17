@@ -50,8 +50,9 @@ enum Command {
         /// Where to write the signed zone.
         #[arg(long)]
         out: PathBuf,
-        /// Signature validity in days.
-        #[arg(long, default_value_t = 30)]
+        /// Signature validity in days (2 to 24855: longer would put the
+        /// expiration out of range of RFC 4034 serial-number arithmetic).
+        #[arg(long, default_value_t = 30, value_parser = clap::value_parser!(u32).range(2..=24_855))]
         validity_days: u32,
         /// Use NSEC3 (hashed names) instead of NSEC for denial of existence.
         #[arg(long)]

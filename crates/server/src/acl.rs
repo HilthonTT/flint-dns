@@ -29,6 +29,15 @@ impl Acl {
                     .ok_or_else(|| format!("invalid prefix length in ACL entry {entry:?}"))?,
                 None => max,
             };
+            // Clients are compared in canonical form (IPv4-mapped IPv6 as
+            // IPv4), so store mapped entries that way too.
+            let (ip, len) = match ip {
+                IpAddr::V6(v6) if len >= 96 => match v6.to_ipv4_mapped() {
+                    Some(v4) => (IpAddr::V4(v4), len - 96),
+                    None => (ip, len),
+                },
+                _ => (ip, len),
+            };
             nets.push((ip, len));
         }
         Ok(Acl { nets })
@@ -39,6 +48,19 @@ impl Acl {
         self.nets
             .iter()
             .any(|(net, len)| prefix_match(*net, *len, ip))
+    }
+}
+
+#[cfg(test)]
+mod mapped_tests {
+    use super::*;
+
+    #[test]
+    fn ipv4_mapped_entries_match_ipv4_clients() {
+        let acl = Acl::parse(&["::ffff:10.0.0.0/104"]).unwrap();
+        assert!(acl.allows("10.1.2.3".parse().unwrap()));
+        assert!(acl.allows("::ffff:10.1.2.3".parse().unwrap()));
+        assert!(!acl.allows("11.0.0.1".parse().unwrap()));
     }
 }
 

@@ -376,9 +376,19 @@ async fn serve_doh(
                 tracing::debug!(%peer, "TLS handshake failed");
                 return;
             };
-            let service = hyper::service::service_fn(move |req| {
-                doh::handle_request(req, handler.clone(), peer.ip(), path.clone())
-            });
+            let activity = Arc::new(Activity::new());
+            let service = {
+                let activity = activity.clone();
+                hyper::service::service_fn(move |req| {
+                    let busy = activity.begin();
+                    let fut = doh::handle_request(req, handler.clone(), peer.ip(), path.clone());
+                    async move {
+                        let resp = fut.await;
+                        drop(busy);
+                        resp
+                    }
+                })
+            };
             let mut builder = hyper_util::server::conn::auto::Builder::new(TokioExecutor::new());
             builder
                 .http1()
@@ -386,11 +396,78 @@ async fn serve_doh(
                 .header_read_timeout(config.tcp_idle_timeout);
             builder.http2().max_concurrent_streams(100);
             let conn = builder.serve_connection(TokioIo::new(stream), service);
-            // Bound the connection's lifetime when idle clients linger.
-            if let Err(e) = conn.await {
+            tokio::pin!(conn);
+            // HTTP/2 has no idle limit of its own, and an idle connection
+            // holds one of the shared connection slots: close it (gracefully)
+            // once no request has been seen for the idle timeout.
+            let idle = config.tcp_idle_timeout;
+            let result = loop {
+                let deadline = activity.idle_deadline(idle);
+                tokio::select! {
+                    res = conn.as_mut() => break res,
+                    _ = tokio::time::sleep_until(deadline) => {
+                        if activity.is_idle(idle) {
+                            conn.as_mut().graceful_shutdown();
+                            // Don't let a peer stall the shutdown forever.
+                            break match timeout(idle, conn.as_mut()).await {
+                                Ok(res) => res,
+                                Err(_) => Ok(()),
+                            };
+                        }
+                    }
+                }
+            };
+            if let Err(e) = result {
                 tracing::debug!(%peer, error = %e, "DoH connection ended");
             }
         });
+    }
+}
+
+/// Request activity on one DoH connection, for the idle timeout.
+struct Activity {
+    in_flight: std::sync::atomic::AtomicUsize,
+    last: std::sync::Mutex<tokio::time::Instant>,
+}
+
+/// Marks a request as in flight until dropped.
+struct Busy(Arc<Activity>);
+
+impl Activity {
+    fn new() -> Activity {
+        Activity {
+            in_flight: Default::default(),
+            last: std::sync::Mutex::new(tokio::time::Instant::now()),
+        }
+    }
+
+    fn begin(self: &Arc<Self>) -> Busy {
+        self.in_flight
+            .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        self.touch();
+        Busy(self.clone())
+    }
+
+    fn touch(&self) {
+        *self.last.lock().unwrap_or_else(|e| e.into_inner()) = tokio::time::Instant::now();
+    }
+
+    fn idle_deadline(&self, idle: Duration) -> tokio::time::Instant {
+        *self.last.lock().unwrap_or_else(|e| e.into_inner()) + idle
+    }
+
+    fn is_idle(&self, idle: Duration) -> bool {
+        self.in_flight.load(std::sync::atomic::Ordering::SeqCst) == 0
+            && tokio::time::Instant::now() >= self.idle_deadline(idle)
+    }
+}
+
+impl Drop for Busy {
+    fn drop(&mut self) {
+        self.0.touch();
+        self.0
+            .in_flight
+            .fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
     }
 }
 

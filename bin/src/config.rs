@@ -231,6 +231,11 @@ impl Config {
                 "rate_limit prefix lengths must be at most 32 (IPv4) and 128 (IPv6)".into(),
             );
         }
+        if self.server.tcp_idle_timeout_secs == 0 {
+            // Zero would close TCP/DoT connections before a query arrives,
+            // and means "no idle timeout" to QUIC.
+            return Err("server.tcp_idle_timeout_secs must be greater than zero".into());
+        }
         if self.cache.max_entries == 0 {
             return Err("cache.max_entries must be greater than zero".into());
         }

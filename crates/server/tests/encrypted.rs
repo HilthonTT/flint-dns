@@ -47,6 +47,13 @@ fn client_config(tls: &Tls, alpn: &[u8]) -> Arc<rustls::ClientConfig> {
 }
 
 async fn start(dir: &Path) -> (SocketAddr, SocketAddr, SocketAddr, Arc<CertStore>) {
+    start_with(dir, ServerConfig::default()).await
+}
+
+async fn start_with(
+    dir: &Path,
+    base: ServerConfig,
+) -> (SocketAddr, SocketAddr, SocketAddr, Arc<CertStore>) {
     let zone = Zone::new("enc.test", zonefile::parse(ZONE, "enc.test", "t").unwrap()).unwrap();
     let handler = Arc::new(Handler::new(
         ZoneSet::new(vec![zone]).unwrap(),
@@ -61,7 +68,7 @@ async fn start(dir: &Path) -> (SocketAddr, SocketAddr, SocketAddr, Arc<CertStore
         dot_listen: vec![any],
         doh_listen: vec![any],
         doq_listen: vec![any],
-        ..ServerConfig::default()
+        ..base
     };
     let server = Server::bind_with_tls(config, handler, Some(certs.clone()))
         .await
@@ -186,6 +193,42 @@ async fn dns_over_https() {
     let head = String::from_utf8_lossy(&raw[..split]).to_lowercase();
     assert!(head.starts_with("http/1.1 200"), "{head}");
     assert_www(&raw[split + 4..]);
+}
+
+#[tokio::test]
+async fn idle_http2_connection_gives_its_slot_back() {
+    let dir = tempfile::tempdir().unwrap();
+    let tls = write_cert(dir.path());
+    let config = ServerConfig {
+        max_tcp_connections: 1,
+        tcp_idle_timeout: Duration::from_secs(1),
+        ..ServerConfig::default()
+    };
+    let (dot, doh, _, _) = start_with(dir.path(), config).await;
+
+    // An HTTP/2 client that completes the handshake and then sends nothing.
+    let connector = tokio_rustls::TlsConnector::from(client_config(&tls, b"h2"));
+    let stream = connector
+        .connect(
+            ServerName::try_from("localhost").unwrap(),
+            TcpStream::connect(doh).await.unwrap(),
+        )
+        .await
+        .unwrap();
+    let (_sender, conn) = hyper::client::conn::http2::handshake::<_, _, Full<Bytes>>(
+        TokioExecutor::new(),
+        TokioIo::new(stream),
+    )
+    .await
+    .unwrap();
+    let idle = tokio::spawn(conn);
+
+    // Once it has been idle for the timeout, its slot is free again.
+    tokio::time::sleep(Duration::from_secs(3)).await;
+    assert_www(&dot_query(dot, &tls).await.unwrap());
+    // And the server closed the idle connection.
+    let closed = tokio::time::timeout(Duration::from_secs(3), idle).await;
+    assert!(closed.is_ok(), "idle HTTP/2 connection still open");
 }
 
 #[tokio::test]
